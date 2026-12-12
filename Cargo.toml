@@ -1,0 +1,40 @@
+[package]
+name = "plumajpg"
+version = "0.1.0"
+edition = "2024"
+description = "Optimizador perceptual de JPEG en Rust: fotos mucho más livianas con la misma calidad visual"
+license = "MIT"
+repository = "https://github.com/OberonRey/plumajpg"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "system_fonts",
+] }
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "jpeg",
+    "png",
+    "rayon",
+    "tiff",
+    "webp",
+] }
+img-parts = "0.4"
+jpeg-encoder = { version = "0.7", features = ["simd"] }
+mozjpeg-rs = { version = "0.9", default-features = false }
+tzim = { version = "1", default-features = false, features = ["jpeg-v1"] }
+rayon = "1.12"
+rfd = "0.18"
+ssimulacra2 = "0.5"
+thiserror = "2.0"
+walkdir = "2.5"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true

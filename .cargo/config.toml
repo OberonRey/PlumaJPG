@@ -1,0 +1,6 @@
+# SSIMULACRA2 (and its color math) relies on `mul_add`. Without hardware FMA the compiler
+# turns each one into a slow software routine: the metric ran ~45x slower (469 ms vs 10 ms
+# per 256x256 crop). FMA exists on Intel since Haswell (2013) and AMD since 2012;
+# main.rs refuses to start, with a clear message, on CPUs without it.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-feature=+fma"]
