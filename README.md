@@ -22,7 +22,7 @@ Optimizador perceptual de imágenes JPEG escrito en Rust: reduce mucho el peso d
 `JPG/JPEG`, `PNG`, `WebP`, `TIFF`, `BMP` (salida siempre en `.jpg`).
 
 ### Descarga
-Descarga `plumajpg.exe` (Windows x64) desde la página de [Releases](https://github.com/OberonRey/plumajpg/releases). Requiere un procesador con la instrucción FMA (Intel 2013+ / AMD 2012+).
+Descarga `plumajpg.exe` (Windows x64) desde la página de [Releases](https://github.com/OberonRey/PlumaJPG/releases). Requiere un procesador con la instrucción FMA (Intel 2013+ / AMD 2012+).
 
 ### Uso
 
@@ -77,7 +77,7 @@ Perceptual JPEG optimizer written in Rust: it shrinks your photos a lot while ke
 `JPG/JPEG`, `PNG`, `WebP`, `TIFF`, `BMP` (output is always `.jpg`).
 
 ### Download
-Get `plumajpg.exe` (Windows x64) from the [Releases](https://github.com/OberonRey/plumajpg/releases) page. Requires a CPU with the FMA instruction (Intel 2013+ / AMD 2012+).
+Get `plumajpg.exe` (Windows x64) from the [Releases](https://github.com/OberonRey/PlumaJPG/releases) page. Requires a CPU with the FMA instruction (Intel 2013+ / AMD 2012+).
 
 ### Usage
 

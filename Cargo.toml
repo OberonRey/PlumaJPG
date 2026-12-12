@@ -1,10 +1,10 @@
 [package]
 name = "plumajpg"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Optimizador perceptual de JPEG en Rust: fotos mucho más livianas con la misma calidad visual"
 license = "MIT"
-repository = "https://github.com/OberonRey/plumajpg"
+repository = "https://github.com/OberonRey/PlumaJPG"
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
