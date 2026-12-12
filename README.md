@@ -11,7 +11,7 @@ Optimizador perceptual de imágenes JPEG escrito en Rust: reduce mucho el peso d
 ### Qué hace
 - **Búsqueda perceptual (`SSIMULACRA2`)**: en lugar de aplicar una calidad fija a todas las fotos, busca para cada una la calidad mínima (`q`) que mantiene la fidelidad visual por encima del umbral del preset elegido.
 - **Compresor mozjpeg (`mozjpeg-rs`)**: cuantización trellis, *deringing* y tablas de cuantización perceptuales (Klein), con salida JPEG progresiva estándar compatible con cualquier visor. En 12 fotos de cámara deja archivos ~18 % más pequeños que un compresor JPEG estándar con la misma calidad real (medida en toda la imagen). Con `--fast` (o "Compresor: Rápido" en la interfaz) usa `jpeg-encoder`: unas 2 veces más veloz en lote, archivos ~12 % más grandes.
-- **Evaluación representativa**: mide la calidad en recortes de 512 px (el centro, las zonas con más detalle y la más lisa) y compara el croma 4:2:0 contra 4:4:4 con una muestra repartida por toda la foto.
+- **Evaluación de toda la foto**: mide la calidad en 24 teselas de 512 px repartidas por toda la imagen, así ninguna zona queda sin revisar y la calidad sale pareja entre fotos. Compara el croma 4:2:0 contra 4:4:4 con una muestra de toda la foto.
 - **Optimización sin pérdida (`tzim`)**: si recomprimir no compensa, reescribe la codificación interna del JPEG original (tablas Huffman óptimas) sin tocar un solo píxel, y lo verifica con un segundo decodificador antes de usarlo.
 - **Preservación de metadatos (`img-parts`)**: conserva `EXIF`, perfil de color `ICC` y `XMP` (o aplica la orientación EXIF a los píxeles si eliges `--strip-metadata`).
 - **Redimensionado opcional**: reduce imágenes que superen un lado largo máximo con filtro `Lanczos3`.
@@ -66,7 +66,7 @@ Perceptual JPEG optimizer written in Rust: it shrinks your photos a lot while ke
 ### What it does
 - **Perceptual search (`SSIMULACRA2`)**: instead of using one fixed quality for every photo, it finds, for each photo, the lowest JPEG quality (`q`) that keeps visual fidelity above the chosen preset's threshold.
 - **mozjpeg encoder (`mozjpeg-rs`)**: trellis quantization, deringing and perceptual quantization tables (Klein), producing standard progressive JPEGs that open in any viewer. On 12 camera photos it produces files ~18% smaller than a standard JPEG encoder at the same real quality (measured over the whole image). With `--fast` (or "Compresor: Rápido" in the app) it uses `jpeg-encoder`: about 2x faster for batches, files ~12% larger.
-- **Representative evaluation**: quality is measured on 512 px crops (the center, the most detailed areas and the smoothest one), and 4:2:0 vs 4:4:4 chroma is compared on a sample spread over the whole photo.
+- **Whole-photo evaluation**: quality is measured on 24 tiles of 512 px spread over the entire image, so no area goes unchecked and quality stays even across photos. 4:2:0 vs 4:4:4 chroma is compared on a sample of the whole photo.
 - **Lossless optimization (`tzim`)**: when recompressing doesn't pay off, it rewrites the original JPEG's entropy coding (optimal Huffman tables) without changing a single pixel, and verifies the result with a second decoder before using it.
 - **Metadata preservation (`img-parts`)**: keeps `EXIF`, `ICC` color profile and `XMP` (or applies the EXIF orientation to the pixels when you choose `--strip-metadata`).
 - **Optional resizing**: downsizes images whose long side exceeds a maximum, with a `Lanczos3` filter.

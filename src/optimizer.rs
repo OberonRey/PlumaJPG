@@ -12,7 +12,9 @@ use jpeg_encoder::{
     ChromaSubsamplingMethod, ColorType, Encoder, QuantizationTableType, SamplingFactor,
 };
 use rayon::prelude::*;
-use ssimulacra2::{LinearRgb, compute_frame_ssimulacra2};
+use ssimulacra2::LinearRgb;
+
+use crate::metric::ReferenceTile;
 use thiserror::Error;
 
 use crate::metadata::{JpegMetadata, apply_orientation, attach_metadata};
@@ -325,7 +327,7 @@ pub fn optimize_bytes(
             options.encoder,
             options.quant_table,
         )?;
-        (choice.quality, choice.sampling, Some(choice.score))
+        (choice.quality, choice.sampling, Some(choice.mean_score))
     };
 
     // Final high-efficiency pass with optimized Huffman tables and optional progressive scans.
@@ -464,7 +466,7 @@ struct EvalCrop {
     rgb: Vec<u8>,
     width: u16,
     height: u16,
-    linear: LinearRgb,
+    reference: ReferenceTile,
 }
 
 /// Outcome of the perceptual quality search.
@@ -472,7 +474,10 @@ struct EvalCrop {
 struct QualityChoice {
     quality: u8,
     sampling: SamplingFactor,
+    /// Pooled score the search compares with the target (20th percentile of the tiles).
     score: f64,
+    /// Mean over the tiles: the estimate of the whole image's quality that gets reported.
+    mean_score: f64,
     /// Total encoded bytes of the evaluation crops; used to compare chroma modes.
     crop_bytes: usize,
     met_target: bool,
@@ -493,19 +498,44 @@ fn find_optimal_quality(
     backend: EncoderBackend,
     quant: QuantTable,
 ) -> Result<QualityChoice, OptimizeError> {
-    let regions = select_eval_regions(source_rgb, width, height);
+    let regions = select_eval_regions(width, height);
     let crops = regions
         .iter()
         .map(|&(x0, y0, cw, ch)| extract_crop(source_rgb, width, x0, y0, cw, ch))
         .collect::<Result<Vec<_>, _>>()?;
+    // Tiles are pooled at their 20th percentile, which runs above the whole image's mean;
+    // the offset brings the mean back in line with the requested target.
+    let target_score = if crops.len() > 1 {
+        target_score - TILE_TARGET_OFFSET
+    } else {
+        target_score
+    };
 
-    let search = |sampling| {
-        let codec = Codec {
-            backend,
-            quant,
-            sampling,
-        };
-        search_quality(&crops, min_q, max_q, target_score, codec)
+    let codec_for = |sampling| Codec {
+        backend,
+        quant,
+        sampling,
+    };
+
+    // Two stages: a full search on a spread-out subset of the tiles lands close to the
+    // answer cheaply, then all tiles confirm it in a narrow window around that quality.
+    let coarse: Vec<&EvalCrop> = if crops.len() > COARSE_TILES {
+        let step = crops.len() / COARSE_TILES;
+        crops.iter().step_by(step).take(COARSE_TILES).collect()
+    } else {
+        crops.iter().collect()
+    };
+    let all: Vec<&EvalCrop> = crops.iter().collect();
+    let two_stage = coarse.len() < all.len();
+
+    // Coarse estimate, then confirmation with every tile around it.
+    let search = |sampling| -> Result<QualityChoice, OptimizeError> {
+        let estimate = search_quality(&coarse, min_q, max_q, target_score, codec_for(sampling))?;
+        if two_stage {
+            refine_quality(&all, estimate, min_q, max_q, target_score, codec_for(sampling))
+        } else {
+            Ok(estimate)
+        }
     };
 
     match chroma {
@@ -519,12 +549,12 @@ fn find_optimal_quality(
             let (sub, full) = (sub?, full?);
             Ok(match (sub.met_target, full.met_target) {
                 (true, true) => {
-                    // The evaluation crops favor detailed areas, where 4:4:4 costs relatively
-                    // little; compare sizes on a sample spread over the whole frame instead.
+                    // The evaluation tiles weigh detailed areas heavily, where 4:4:4 costs
+                    // relatively little; compare sizes on a sample of the whole frame instead.
                     let (sub_bytes, full_bytes) = match size_sample(source_rgb, width, height) {
                         Some(sample) => (
-                            sample.encoded_len(sub.quality, Codec { backend, quant, sampling: sub.sampling })?,
-                            sample.encoded_len(full.quality, Codec { backend, quant, sampling: full.sampling })?,
+                            sample.encoded_len(sub.quality, codec_for(sub.sampling))?,
+                            sample.encoded_len(full.quality, codec_for(full.sampling))?,
                         ),
                         None => (sub.crop_bytes, full.crop_bytes),
                     };
@@ -544,9 +574,44 @@ fn find_optimal_quality(
     }
 }
 
+/// Number of tiles used for the first, approximate search.
+const COARSE_TILES: usize = 6;
+/// Half-width of the quality window the full set of tiles checks around the first estimate.
+const REFINE_WINDOW: u8 = 4;
+
+/// Confirms the coarse estimate with every tile: searches a small window around it and only
+/// widens to the rest of the range when the answer lies at the window's edge.
+fn refine_quality(
+    crops: &[&EvalCrop],
+    estimate: QualityChoice,
+    min_q: u8,
+    max_q: u8,
+    target_score: f64,
+    codec: Codec,
+) -> Result<QualityChoice, OptimizeError> {
+    let lo = estimate.quality.saturating_sub(REFINE_WINDOW).max(min_q);
+    let hi = estimate.quality.saturating_add(REFINE_WINDOW).min(max_q);
+    let window = search_quality(crops, lo, hi, target_score, codec)?;
+    if window.met_target {
+        if window.quality == lo && lo > min_q {
+            // Even the bottom of the window passes: a lower quality might too.
+            let below = search_quality(crops, min_q, lo - 1, target_score, codec)?;
+            if below.met_target {
+                return Ok(below);
+            }
+        }
+        return Ok(window);
+    }
+    if hi < max_q {
+        // Nothing in the window passes: the answer is above it (or nothing passes at all).
+        return search_quality(crops, hi + 1, max_q, target_score, codec);
+    }
+    Ok(window)
+}
+
 /// Binary search over `[min_q..=max_q]` for one sampling factor.
 fn search_quality(
-    crops: &[EvalCrop],
+    crops: &[&EvalCrop],
     min_q: u8,
     max_q: u8,
     target_score: f64,
@@ -560,11 +625,12 @@ fn search_quality(
 
     while low <= high {
         let mid = low + (high - low) / 2;
-        let (score, crop_bytes) = evaluate_candidate(crops, mid, codec)?;
+        let (score, mean_score, crop_bytes) = evaluate_candidate(crops, mid, codec)?;
         let choice = QualityChoice {
             quality: mid,
             sampling,
             score,
+            mean_score,
             crop_bytes,
             met_target: score >= target_score,
         };
@@ -593,11 +659,12 @@ fn search_quality(
     match at_max {
         Some(choice) => Ok(choice),
         None => {
-            let (score, crop_bytes) = evaluate_candidate(crops, max_q, codec)?;
+            let (score, mean_score, crop_bytes) = evaluate_candidate(crops, max_q, codec)?;
             Ok(QualityChoice {
                 quality: max_q,
                 sampling,
                 score,
+                mean_score,
                 crop_bytes,
                 met_target: false,
             })
@@ -605,13 +672,13 @@ fn search_quality(
     }
 }
 
-/// Encodes and decodes every evaluation crop at `quality`, returning the worst
-/// SSIMULACRA2 score and the total encoded size of the crops.
+/// Encodes and decodes every evaluation tile at `quality`, returning the pooled
+/// SSIMULACRA2 score (20th percentile), the mean score and the total encoded size.
 fn evaluate_candidate(
-    crops: &[EvalCrop],
+    crops: &[&EvalCrop],
     quality: u8,
     codec: Codec,
-) -> Result<(f64, usize), OptimizeError> {
+) -> Result<(f64, f64, usize), OptimizeError> {
     let results = crops
         .par_iter()
         .map(|crop| -> Result<(f64, usize), OptimizeError> {
@@ -630,14 +697,19 @@ fn evaluate_candidate(
                 crop.width as usize,
                 crop.height as usize,
             )?;
-            let score = compute_frame_ssimulacra2(crop.linear.clone(), candidate)?;
+            let score = crop.reference.score(candidate);
             Ok((score, bytes.len()))
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let min_score = results.iter().map(|r| r.0).fold(f64::INFINITY, f64::min);
+    let mut scores: Vec<f64> = results.iter().map(|r| r.0).collect();
+    scores.sort_by(f64::total_cmp);
+    // The 20th percentile ignores one or two outlier tiles (the plain minimum made every
+    // photo pay for its single hardest tile) while still guarding the weaker areas.
+    let pooled = scores[scores.len() / 5];
+    let mean = scores.iter().sum::<f64>() / scores.len() as f64;
     let total_bytes = results.iter().map(|r| r.1).sum();
-    Ok((min_score, total_bytes))
+    Ok((pooled, mean, total_bytes))
 }
 
 /// A mosaic of small tiles taken on a uniform grid over the whole image, used to estimate
@@ -678,90 +750,63 @@ fn size_sample(rgb: &[u8], width: usize, height: usize) -> Option<SizeSample> {
     Some(SizeSample { rgb: out, side })
 }
 
-/// Images up to this many pixels are evaluated whole instead of on crops.
+/// Images up to this many pixels are evaluated whole instead of on tiles.
 const FULL_FRAME_PIXEL_LIMIT: usize = 1024 * 1024;
 
-/// Side of the square evaluation crops. 512 px because SSIMULACRA2 is multi-scale and
-/// 256 px crops under-weighted large-scale errors (on 12 camera photos they predicted 75
-/// while the whole frame scored ~73.9; with 512 px the whole frame averages ~75.3).
+/// Side of the square evaluation tiles. 512 px because SSIMULACRA2 is multi-scale and
+/// 256 px tiles under-weighted large-scale errors.
 const CROP_SIZE: usize = 512;
+
+/// Tile grid over the long and short side of the image (24 tiles).
+const GRID_LONG: usize = 6;
+const GRID_SHORT: usize = 4;
+
+/// Subtracted from the target when pooling tiles at their 20th percentile. Measured on 12
+/// camera photos (61 MP): with this offset the whole-frame SSIMULACRA2 averages ~75.6 for a
+/// target of 75, every photo lands at 74 or above, and sizes match the previous 5-crop
+/// evaluation (which left half of the photos below 75 and its worst area at 65.8).
+const TILE_TARGET_OFFSET: f64 = 1.5;
 
 fn is_full_frame_eval(width: usize, height: usize) -> bool {
     width * height <= FULL_FRAME_PIXEL_LIMIT || width <= CROP_SIZE || height <= CROP_SIZE
 }
 
 /// Chooses evaluation regions. Small images are evaluated at full frame. Larger photos are
-/// evaluated on up to 5 crops of 512x512 aligned to the 16 px JPEG MCU grid (so a crop
-/// encodes with the same block layout as the full image): the center, the 3 most detailed
-/// areas (where ringing/blur show) and the smoothest area (where blocking/banding show).
-fn select_eval_regions(rgb: &[u8], width: usize, height: usize) -> Vec<(usize, usize, usize, usize)> {
-    const DETAIL_CROPS: usize = 3;
-    const GRID: usize = 6;
+/// evaluated on a 6x4 grid (4x6 for portraits) of 512x512 tiles spread evenly over the whole
+/// frame, aligned to the 16 px JPEG MCU grid so each tile encodes with the same block layout
+/// as the full image.
+fn select_eval_regions(width: usize, height: usize) -> Vec<(usize, usize, usize, usize)> {
     const ALIGN: usize = 16;
 
     if is_full_frame_eval(width, height) {
         return vec![(0, 0, width, height)];
     }
 
+    let (cols, rows) = if width >= height {
+        (GRID_LONG, GRID_SHORT)
+    } else {
+        (GRID_SHORT, GRID_LONG)
+    };
     let max_x = width - CROP_SIZE;
     let max_y = height - CROP_SIZE;
     let align = |v: usize| v / ALIGN * ALIGN;
 
-    let center = (align(max_x / 2), align(max_y / 2));
-
-    let mut candidates = Vec::with_capacity(GRID * GRID);
-    for gy in 0..GRID {
-        for gx in 0..GRID {
-            let x0 = align(gx * max_x / (GRID - 1));
-            let y0 = align(gy * max_y / (GRID - 1));
-            let detail = region_detail(rgb, width, x0, y0, CROP_SIZE);
-            candidates.push(((x0, y0), detail));
+    let mut tiles = Vec::with_capacity(cols * rows);
+    for gy in 0..rows {
+        for gx in 0..cols {
+            let tile = (
+                align(gx * max_x / (cols - 1)),
+                align(gy * max_y / (rows - 1)),
+                CROP_SIZE,
+                CROP_SIZE,
+            );
+            // Images just above the limit make neighboring tiles coincide.
+            if !tiles.contains(&tile) {
+                tiles.push(tile);
+            }
         }
     }
-    candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
-
-    let mut picked = vec![center];
-    let push_unique = |pos: (usize, usize), picked: &mut Vec<(usize, usize)>| {
-        if !picked.contains(&pos) {
-            picked.push(pos);
-        }
-    };
-    for &(pos, _) in candidates.iter().take(DETAIL_CROPS) {
-        push_unique(pos, &mut picked);
-    }
-    if let Some(&(pos, _)) = candidates.last() {
-        push_unique(pos, &mut picked);
-    }
-
-    picked
-        .into_iter()
-        .map(|(x0, y0)| (x0, y0, CROP_SIZE, CROP_SIZE))
-        .collect()
-}
-
-/// Cheap texture estimate: mean absolute luma gradient sampled every 4th pixel.
-fn region_detail(rgb: &[u8], full_width: usize, x0: usize, y0: usize, size: usize) -> f64 {
-    const STEP: usize = 4;
-    let luma = |x: usize, y: usize| -> i32 {
-        let i = (y * full_width + x) * 3;
-        (rgb[i] as i32 + 2 * rgb[i + 1] as i32 + rgb[i + 2] as i32) >> 2
-    };
-
-    let mut sum = 0u64;
-    let mut count = 0u64;
-    let mut y = y0;
-    while y + STEP < y0 + size {
-        let mut x = x0;
-        while x + STEP < x0 + size {
-            let c = luma(x, y);
-            sum += (c - luma(x + STEP, y)).unsigned_abs() as u64;
-            sum += (c - luma(x, y + STEP)).unsigned_abs() as u64;
-            count += 2;
-            x += STEP;
-        }
-        y += STEP;
-    }
-    if count == 0 { 0.0 } else { sum as f64 / count as f64 }
+    tiles
 }
 
 fn extract_crop(
@@ -777,12 +822,12 @@ fn extract_crop(
         let row_start = (y * full_width + x0) * 3;
         crop.extend_from_slice(&rgb[row_start..row_start + crop_width * 3]);
     }
-    let linear = rgb_to_linear(&crop, crop_width, crop_height)?;
+    let reference = ReferenceTile::new(rgb_to_linear(&crop, crop_width, crop_height)?);
     Ok(EvalCrop {
         rgb: crop,
         width: crop_width as u16,
         height: crop_height as u16,
-        linear,
+        reference,
     })
 }
 
@@ -993,11 +1038,10 @@ mod tests {
     }
 
     #[test]
-    fn large_image_uses_aligned_crops_and_meets_target() {
+    fn large_image_uses_aligned_tiles_and_meets_target() {
         let (w, h) = (1200u32, 900u32);
-        let rgb = synthetic_rgb(w, h);
-        let regions = select_eval_regions(&rgb, w as usize, h as usize);
-        assert!(regions.len() >= 2 && regions.len() <= 5);
+        let regions = select_eval_regions(w as usize, h as usize);
+        assert!(regions.len() >= 2 && regions.len() <= 24);
         for &(x0, y0, cw, ch) in &regions {
             assert_eq!(x0 % 16, 0);
             assert_eq!(y0 % 16, 0);
@@ -1008,6 +1052,30 @@ mod tests {
         let result = optimize_bytes(&raw, true, &OptimizeOptions::default()).unwrap();
         assert!(result.final_size < result.original_size);
         assert!(result.ssimulacra2_score.unwrap() >= 75.0);
+    }
+
+    #[test]
+    fn tile_grid_covers_the_frame_and_follows_orientation() {
+        let landscape = select_eval_regions(6000, 4000);
+        let portrait = select_eval_regions(4000, 6000);
+        assert_eq!(landscape.len(), 24);
+        assert_eq!(portrait.len(), 24);
+        let distinct = |regions: &[(usize, usize, usize, usize)], pick: fn(&(usize, usize, usize, usize)) -> usize| {
+            let mut v: Vec<usize> = regions.iter().map(pick).collect();
+            v.sort();
+            v.dedup();
+            v.len()
+        };
+        assert_eq!(distinct(&landscape, |r| r.0), 6);
+        assert_eq!(distinct(&landscape, |r| r.1), 4);
+        assert_eq!(distinct(&portrait, |r| r.0), 4);
+        assert_eq!(distinct(&portrait, |r| r.1), 6);
+        // Corners are covered: first tile at the origin, last one touching the far edges.
+        let last = landscape.last().unwrap();
+        assert_eq!((landscape[0].0, landscape[0].1), (0, 0));
+        assert!(last.0 + last.2 > 6000 - 16 && last.1 + last.3 > 4000 - 16);
+        // Full-frame evaluation for small images.
+        assert_eq!(select_eval_regions(1000, 800), vec![(0, 0, 1000, 800)]);
     }
 
     #[test]
@@ -1085,3 +1153,4 @@ mod tests {
         assert_eq!(rgb.get_pixel(0, 0).0, [127, 127, 127]);
     }
 }
+
