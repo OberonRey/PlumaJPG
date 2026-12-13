@@ -55,7 +55,8 @@ En lugar de comprimir todas las imágenes con una calidad fija, busca para cada 
     ├── metadata.rs     # Extracción/preservación EXIF, ICC, XMP y orientación
     ├── batch.rs        # Descubrimiento, planificación de nombres y lotes
     ├── cli.rs          # Parser clap y reporte por consola
-    └── gui.rs          # Interfaz gráfica egui/eframe con drag & drop
+    ├── gui.rs          # Interfaz gráfica egui/eframe con drag & drop
+    └── gui/compare.rs  # Vista para comparar antes y después
 ```
 
 ### `src/main.rs` y `src/lib.rs`
@@ -99,15 +100,18 @@ En lugar de comprimir todas las imágenes con una calidad fija, busca para cada 
 - La búsqueda de imágenes y la preparación del lote corren fuera del hilo de la interfaz.
 - Destino por defecto: carpeta nueva `PlumaJPG` dentro de la carpeta soltada (o junto al primer archivo), en modo `Directory`; los resultados que ya están ahí se omiten en la siguiente pasada.
 - *Más opciones* (cerrado por defecto): dónde guardar (carpeta `PlumaJPG`, otra carpeta, sufijo en el nombre o reemplazar originales, que pide confirmación), reducir tamaño, calidad a mano (SSIMULACRA2), metadatos, conservar original, progresivo, color (croma) y velocidad (compresor).
+- **Comparar antes y después** (`src/gui/compare.rs`): clic en una fila de la tabla abre las dos versiones lado a lado, decodificadas en segundo plano con la orientación EXIF aplicada. *Ajustar a la ventana* usa texturas reducidas (lado largo ≤ 1800 px); *Tamaño real (100 %)* recorta la misma zona de ambas (1 píxel de la foto = 1 píxel de pantalla) y se arrastra para moverse, con las dos sincronizadas. Clic en la vista ajustada salta al detalle en ese punto; Esc o *Volver* regresa. No se ofrece si se reemplazaron los originales.
+- **Ajustes recordados**: se guardan en `%APPDATA%\PlumaJPG\ajustes.txt` (texto `clave=valor`) cada vez que cambian. "Reemplazar los originales" nunca se recuerda, y el tema solo se guarda si el usuario lo eligió (si no, sigue al de Windows).
 - Resultados: barra de progreso y tabla virtualizada (Foto · Antes · Después · Ahorro · Estado, solo dibuja las filas visibles); los datos técnicos (calidad JPEG, SSIMULACRA2, resolución) aparecen al pasar el mouse sobre el estado.
 
 ---
 
 ## 4. Estado verificado
 
-- **Tests (`cargo test --release`)**: 21 pasando, 0 fallos (2026-12-12).
+- **Tests (`cargo test --release`)**: 22 pasando, 0 fallos (2026-12-13).
   - `batch`: rutas de salida, colisiones y resultados previos, `Overwrite` seguro, modo carpeta, límite de memoria, `run_batch` completo.
   - `metadata`: orientación EXIF little/big endian.
+  - `gui`: ajustes guardados y restaurados (sin recordar "Reemplazar", tema del sistema por defecto, líneas rotas ignoradas).
   - `optimizer`: compresión, original conservado + sin pérdida, ambos compresores, redimensionado, recortes alineados, croma Auto, tabla de croma reforzada, transparencia, perfil ICC de PNG.
 - **Binario**: `target\release\plumajpg.exe` (~9,3 MB).
 - **Rendimiento** (Ryzen 5 3600, 12 fotos de 61 MP): ~38–40 s el lote completo con mozjpeg y 24 teselas (~7,9 s una sola foto); 417,7 MB → 76,3 MB con calidad real media 75,4 y peor zona 69,2.

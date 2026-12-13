@@ -26,7 +26,7 @@ Descarga `plumajpg.exe` (Windows x64) desde la página de [Releases](https://git
 
 ### Uso
 
-**Interfaz gráfica**: abre `plumajpg.exe` con doble clic (o ejecútalo con `--gui`). Arrastra fotos o carpetas a la ventana, elige para qué son (*Guardar o imprimir*, *Uso general* o *Web y envío*) y pulsa *Optimizar*. Las fotos optimizadas se guardan en una carpeta nueva `PlumaJPG` junto a las originales; el resto de los ajustes está en *Más opciones*.
+**Interfaz gráfica**: abre `plumajpg.exe` con doble clic (o ejecútalo con `--gui`). Arrastra fotos o carpetas a la ventana, elige para qué son (*Guardar o imprimir*, *Uso general* o *Web y envío*) y pulsa *Optimizar*. Las fotos optimizadas se guardan en una carpeta nueva `PlumaJPG` junto a las originales; el resto de los ajustes está en *Más opciones*. Al terminar, haz clic en una foto de la tabla para comparar el antes y el después lado a lado, ajustada a la ventana o a tamaño real (100 %). La app recuerda tus ajustes para la próxima vez.
 
 **Línea de comandos**:
 ```powershell
@@ -81,7 +81,7 @@ Get `plumajpg.exe` (Windows x64) from the [Releases](https://github.com/OberonRe
 
 ### Usage
 
-**Desktop app**: double-click `plumajpg.exe` (or run it with `--gui`). Drag photos or folders into the window, choose what they are for (*Guardar o imprimir*, *Uso general* or *Web y envío*) and press *Optimizar* (the interface is in Spanish). Optimized photos go into a new `PlumaJPG` folder next to the originals; every other setting is under *Más opciones*.
+**Desktop app**: double-click `plumajpg.exe` (or run it with `--gui`). Drag photos or folders into the window, choose what they are for (*Guardar o imprimir*, *Uso general* or *Web y envío*) and press *Optimizar* (the interface is in Spanish). Optimized photos go into a new `PlumaJPG` folder next to the originals; every other setting is under *Más opciones*. When it finishes, click a photo in the table to compare before and after side by side, fitted to the window or at real size (100%). The app remembers your settings for next time.
 
 **Command line**:
 ```powershell

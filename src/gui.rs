@@ -13,6 +13,8 @@ use crate::batch::{
 };
 use crate::optimizer::{ChromaMode, EncoderBackend, OptimizeOptions, QualityPreset};
 
+mod compare;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ThemeMode {
     Dark,
@@ -176,13 +178,14 @@ pub fn run_gui(initial_paths: Vec<PathBuf>) -> eframe::Result {
         "PlumaJPG",
         options,
         Box::new(|cc| {
-            // Follow the Windows light/dark setting; the header button still switches it.
+            // Follow the Windows light/dark setting unless the user picked one before.
             let theme = match cc.egui_ctx.system_theme() {
                 Some(egui::Theme::Light) => ThemeMode::Light,
                 _ => ThemeMode::Dark,
             };
-            theme.apply_visuals(&cc.egui_ctx);
             let mut app = PlumaJpgApp::new(theme);
+            app.load_settings();
+            app.theme.apply_visuals(&cc.egui_ctx);
             if !initial_paths.is_empty() {
                 app.add_paths(initial_paths, &cc.egui_ctx);
             }
@@ -194,6 +197,11 @@ pub fn run_gui(initial_paths: Vec<PathBuf>) -> eframe::Result {
 struct PlumaJpgApp {
     theme: ThemeMode,
     show_advanced: bool,
+    /// Settings as last written to disk, to save only when something changed.
+    saved_settings: String,
+    /// True once the user picks light or dark; until then the Windows setting wins.
+    theme_chosen: bool,
+    compare: Option<compare::CompareView>,
 
     queued_inputs: Vec<PathBuf>,
     discovered_count: usize,
@@ -234,6 +242,9 @@ impl PlumaJpgApp {
         Self {
             theme,
             show_advanced: false,
+            saved_settings: String::new(),
+            theme_chosen: false,
+            compare: None,
             queued_inputs: Vec::new(),
             discovered_count: 0,
             scan_rx: None,
@@ -363,6 +374,167 @@ impl PlumaJpgApp {
             ),
             OutputChoice::Overwrite => OutputMode::Overwrite,
         }
+    }
+
+    /// Serializes the user's choices as `key=value` lines. "Reemplazar los originales" is
+    /// never remembered, so a later session can't overwrite photos by surprise.
+    fn settings_text(&self) -> String {
+        let theme = match (self.theme_chosen, self.theme) {
+            (false, _) => "sistema",
+            (true, ThemeMode::Dark) => "oscuro",
+            (true, ThemeMode::Light) => "claro",
+        };
+        let uso = match self.preset_kind {
+            PresetKind::MaxQuality => "maxima",
+            PresetKind::Balanced => "general",
+            PresetKind::WebCompact => "web",
+            PresetKind::Custom => "manual",
+        };
+        let reducir = match self.resize_preset {
+            ResizePreset::Original => "no",
+            ResizePreset::Uhd4k => "3840",
+            ResizePreset::Web2048 => "2048",
+            ResizePreset::FullHd => "1920",
+            ResizePreset::Social1200 => "1200",
+            ResizePreset::Custom => "otra",
+        };
+        let color = match self.chroma {
+            ChromaMode::Auto => "auto",
+            ChromaMode::Yuv420 => "420",
+            ChromaMode::Yuv444 => "444",
+        };
+        let velocidad = match self.encoder {
+            EncoderBackend::Mozjpeg => "liviano",
+            EncoderBackend::Classic => "rapido",
+        };
+        let destino = match self.output_choice {
+            OutputChoice::NextToPhotos | OutputChoice::Overwrite => "plumajpg",
+            OutputChoice::Directory => "carpeta",
+            OutputChoice::Suffix => "sufijo",
+        };
+        let carpeta = self
+            .output_dir
+            .as_ref()
+            .map(|d| d.display().to_string())
+            .unwrap_or_default();
+        let flag = |b: bool| if b { "si" } else { "no" };
+        format!(
+            "tema={theme}\nuso={uso}\ncalidad={:.1}\nreducir={reducir}\nreducir_px={}\n\
+             metadatos={}\nprogresivo={}\nconservar={}\ncolor={color}\nvelocidad={velocidad}\n\
+             destino={destino}\nsufijo={}\ncarpeta={carpeta}\n",
+            self.custom_ssim2,
+            self.custom_max_dim,
+            flag(self.preserve_metadata),
+            flag(self.progressive),
+            flag(self.keep_original_if_larger),
+            self.suffix.trim(),
+        )
+    }
+
+    /// Restores choices saved by `save_settings`; unknown or broken lines are ignored.
+    fn load_settings(&mut self) {
+        if let Some(text) = settings_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+            self.apply_settings_text(&text);
+        }
+    }
+
+    fn apply_settings_text(&mut self, text: &str) {
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim();
+            match key.trim() {
+                "tema" => match value {
+                    "oscuro" => {
+                        self.theme = ThemeMode::Dark;
+                        self.theme_chosen = true;
+                    }
+                    "claro" => {
+                        self.theme = ThemeMode::Light;
+                        self.theme_chosen = true;
+                    }
+                    _ => {}
+                },
+                "uso" => match value {
+                    "maxima" => self.preset_kind = PresetKind::MaxQuality,
+                    "general" => self.preset_kind = PresetKind::Balanced,
+                    "web" => self.preset_kind = PresetKind::WebCompact,
+                    "manual" => self.preset_kind = PresetKind::Custom,
+                    _ => {}
+                },
+                "calidad" => {
+                    if let Ok(v) = value.parse::<f64>() {
+                        self.custom_ssim2 = v.clamp(55.0, 92.0);
+                    }
+                }
+                "reducir" => match value {
+                    "no" => self.resize_preset = ResizePreset::Original,
+                    "3840" => self.resize_preset = ResizePreset::Uhd4k,
+                    "2048" => self.resize_preset = ResizePreset::Web2048,
+                    "1920" => self.resize_preset = ResizePreset::FullHd,
+                    "1200" => self.resize_preset = ResizePreset::Social1200,
+                    "otra" => self.resize_preset = ResizePreset::Custom,
+                    _ => {}
+                },
+                "reducir_px" => {
+                    if let Ok(v) = value.parse::<u32>() {
+                        self.custom_max_dim = v.clamp(64, 16000);
+                    }
+                }
+                "metadatos" => self.preserve_metadata = value != "no",
+                "progresivo" => self.progressive = value != "no",
+                "conservar" => self.keep_original_if_larger = value != "no",
+                "color" => match value {
+                    "auto" => self.chroma = ChromaMode::Auto,
+                    "420" => self.chroma = ChromaMode::Yuv420,
+                    "444" => self.chroma = ChromaMode::Yuv444,
+                    _ => {}
+                },
+                "velocidad" => match value {
+                    "liviano" => self.encoder = EncoderBackend::Mozjpeg,
+                    "rapido" => self.encoder = EncoderBackend::Classic,
+                    _ => {}
+                },
+                "destino" => match value {
+                    "plumajpg" => self.output_choice = OutputChoice::NextToPhotos,
+                    "carpeta" => self.output_choice = OutputChoice::Directory,
+                    "sufijo" => self.output_choice = OutputChoice::Suffix,
+                    _ => {}
+                },
+                "sufijo" if !value.is_empty() => self.suffix = value.to_string(),
+                "carpeta" if !value.is_empty() => {
+                    let dir = PathBuf::from(value);
+                    if dir.is_dir() {
+                        self.output_dir = Some(dir);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A remembered folder that no longer exists falls back to the default.
+        if self.output_choice == OutputChoice::Directory && self.output_dir.is_none() {
+            self.output_choice = OutputChoice::NextToPhotos;
+        }
+        self.saved_settings = self.settings_text();
+    }
+
+    /// Writes the settings when they change (not while a slider is being dragged).
+    fn save_settings_if_changed(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let now = self.settings_text();
+        if now == self.saved_settings {
+            return;
+        }
+        if let Some(path) = settings_path() {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(path, &now);
+        }
+        self.saved_settings = now;
     }
 
     /// The `PlumaJPG` folder next to the first queued item: inside a dropped folder, or
@@ -535,6 +707,7 @@ impl PlumaJpgApp {
                         ThemeMode::Dark => ThemeMode::Light,
                         ThemeMode::Light => ThemeMode::Dark,
                     };
+                    self.theme_chosen = true;
                     self.theme.apply_visuals(ctx);
                 }
 
@@ -1109,9 +1282,18 @@ impl PlumaJpgApp {
 
     /// Results table. Only the rows inside the viewport are laid out, so it stays fast with
     /// thousands of files; columns have fixed proportions so they don't jump while scrolling.
-    fn draw_results_table(&self, ui: &mut egui::Ui, p: Palette) {
+    /// Returns the index (into `reports`) of a row the user clicked to compare.
+    fn draw_results_table(&self, ui: &mut egui::Ui, p: Palette) -> Option<usize> {
         if self.reports.is_empty() {
-            return;
+            return None;
+        }
+        let mut clicked = None;
+        if self.reports.iter().any(is_comparable) {
+            ui.label(
+                RichText::new("Haz clic en una foto para comparar el antes y el después.")
+                    .size(12.0)
+                    .color(p.text_muted),
+            );
         }
 
         const ROW_HEIGHT: f32 = 26.0;
@@ -1138,12 +1320,28 @@ impl PlumaJpgApp {
                         // Newest first.
                         let report = &self.reports[self.reports.len() - 1 - row];
                         let stripe = (row % 2 == 1).then_some(p.row_alt);
-                        table_row(ui, &widths, ROW_HEIGHT, stripe, |ui, col| {
+                        let response = table_row(ui, &widths, ROW_HEIGHT, stripe, |ui, col| {
                             draw_result_cell(ui, report, col, p);
                         });
+                        if is_comparable(report) {
+                            let response =
+                                response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if response.hovered() {
+                                ui.painter().rect_stroke(
+                                    response.rect,
+                                    CornerRadius::same(4),
+                                    Stroke::new(1.0, p.accent),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if response.clicked() {
+                                clicked = Some(self.reports.len() - 1 - row);
+                            }
+                        }
                     }
                 });
         });
+        clicked
     }
 }
 
@@ -1154,9 +1352,9 @@ fn table_row(
     height: f32,
     stripe: Option<Color32>,
     mut cell: impl FnMut(&mut egui::Ui, usize),
-) {
+) -> egui::Response {
     let total: f32 = widths.iter().sum();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(total, height), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(total, height), egui::Sense::click());
     if let Some(fill) = stripe {
         ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
     }
@@ -1177,6 +1375,18 @@ fn table_row(
         cell(&mut cell_ui, col);
         x += width;
     }
+    response
+}
+
+/// A result can be compared when a separate optimized file exists next to the original.
+fn is_comparable(report: &FileReport) -> bool {
+    matches!(
+        report.status,
+        FileStatus::Optimized { .. } | FileStatus::Lossless
+    ) && report
+        .output_path
+        .as_ref()
+        .is_some_and(|out| out != &report.input_path && out.is_file() && report.input_path.is_file())
 }
 
 /// Technical details shown on hover over the status, so the table itself stays plain.
@@ -1276,6 +1486,15 @@ fn draw_card(ui: &mut egui::Ui, p: Palette, add_contents: impl FnOnce(&mut egui:
         });
 }
 
+/// `%APPDATA%\PlumaJPG\ajustes.txt` on Windows (`~/.config/PlumaJPG` elsewhere).
+fn settings_path() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("PlumaJPG").join("ajustes.txt"))
+}
+
 /// One of the "¿Para qué son las fotos?" choices; returns true when clicked.
 fn purpose_card(ui: &mut egui::Ui, selected: bool, title: &str, sub: &str, p: Palette) -> bool {
     let (fill, stroke) = if selected {
@@ -1323,6 +1542,22 @@ impl eframe::App for PlumaJpgApp {
 
         let p = self.theme.palette();
 
+        if let Some(view) = &mut self.compare {
+            let mut back = false;
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::NONE
+                        .fill(p.canvas)
+                        .inner_margin(egui::Margin::same(16)),
+                )
+                .show(ui, |ui| back = view.show(ui, p));
+            if back {
+                self.compare = None;
+            }
+            self.save_settings_if_changed(&ctx);
+            return;
+        }
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -1352,11 +1587,68 @@ impl eframe::App for PlumaJpgApp {
                 self.draw_progress_and_summary(ui, p);
                 ui.add_space(8.0);
 
-                self.draw_results_table(ui, p);
+                if let Some(index) = self.draw_results_table(ui, p) {
+                    let report = &self.reports[index];
+                    if let Some(output) = report.output_path.clone() {
+                        self.compare = Some(compare::CompareView::open(
+                            report.input_path.clone(),
+                            output,
+                            report.original_size as u64,
+                            report.final_size as u64,
+                            &ctx,
+                        ));
+                    }
+                }
             });
 
         if self.confirm_overwrite {
             self.draw_overwrite_modal(&ctx, p);
         }
+        self.save_settings_if_changed(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip_and_never_remember_overwrite() {
+        let mut app = PlumaJpgApp::new(ThemeMode::Dark);
+        app.theme = ThemeMode::Light;
+        app.theme_chosen = true;
+        app.preset_kind = PresetKind::WebCompact;
+        app.custom_ssim2 = 71.5;
+        app.resize_preset = ResizePreset::FullHd;
+        app.preserve_metadata = false;
+        app.encoder = EncoderBackend::Classic;
+        app.chroma = ChromaMode::Yuv444;
+        app.output_choice = OutputChoice::Suffix;
+        app.suffix = "_web".into();
+        let text = app.settings_text();
+
+        let mut restored = PlumaJpgApp::new(ThemeMode::Dark);
+        restored.apply_settings_text(&text);
+        assert_eq!(restored.settings_text(), text);
+        assert!(restored.theme == ThemeMode::Light);
+        assert!(restored.output_choice == OutputChoice::Suffix);
+
+        app.output_choice = OutputChoice::Overwrite;
+        let mut restored = PlumaJpgApp::new(ThemeMode::Dark);
+        restored.apply_settings_text(&app.settings_text());
+        assert!(restored.output_choice == OutputChoice::NextToPhotos);
+
+        // Without an explicit choice the theme keeps following Windows.
+        let fresh = PlumaJpgApp::new(ThemeMode::Light);
+        assert!(fresh.settings_text().contains("tema=sistema"));
+        let mut restored = PlumaJpgApp::new(ThemeMode::Light);
+        restored.apply_settings_text(&fresh.settings_text());
+        assert!(restored.theme == ThemeMode::Light && !restored.theme_chosen);
+
+        // Broken or unknown lines are ignored.
+        let mut restored = PlumaJpgApp::new(ThemeMode::Dark);
+        restored.apply_settings_text("basura\nuso=???\ncalidad=abc\ncarpeta=Z:/no/existe\ndestino=carpeta\n");
+        assert!(restored.preset_kind == PresetKind::Balanced);
+        assert!(restored.output_choice == OutputChoice::NextToPhotos);
     }
 }
