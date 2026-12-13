@@ -148,8 +148,10 @@ enum ResizePreset {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OutputChoice {
-    Suffix,
+    /// A new `PlumaJPG` folder next to the photos (the default).
+    NextToPhotos,
     Directory,
+    Suffix,
     Overwrite,
 }
 
@@ -171,10 +173,14 @@ pub fn run_gui(initial_paths: Vec<PathBuf>) -> eframe::Result {
     };
 
     eframe::run_native(
-        "PlumaJPG · Optimizador Perceptual JPEG",
+        "PlumaJPG",
         options,
         Box::new(|cc| {
-            let theme = ThemeMode::Dark;
+            // Follow the Windows light/dark setting; the header button still switches it.
+            let theme = match cc.egui_ctx.system_theme() {
+                Some(egui::Theme::Light) => ThemeMode::Light,
+                _ => ThemeMode::Dark,
+            };
             theme.apply_visuals(&cc.egui_ctx);
             let mut app = PlumaJpgApp::new(theme);
             if !initial_paths.is_empty() {
@@ -242,7 +248,7 @@ impl PlumaJpgApp {
             encoder: EncoderBackend::Mozjpeg,
             keep_original_if_larger: true,
             chroma: ChromaMode::Auto,
-            output_choice: OutputChoice::Suffix,
+            output_choice: OutputChoice::NextToPhotos,
             suffix: "_opt".to_string(),
             output_dir: None,
             is_running: false,
@@ -351,13 +357,25 @@ impl PlumaJpgApp {
                 };
                 OutputMode::Suffix(clean)
             }
+            OutputChoice::NextToPhotos => OutputMode::Directory(self.beside_dir()),
             OutputChoice::Directory => OutputMode::Directory(
-                self.output_dir
-                    .clone()
-                    .unwrap_or_else(|| PathBuf::from("plumajpg_out")),
+                self.output_dir.clone().unwrap_or_else(|| self.beside_dir()),
             ),
             OutputChoice::Overwrite => OutputMode::Overwrite,
         }
+    }
+
+    /// The `PlumaJPG` folder next to the first queued item: inside a dropped folder, or
+    /// beside a dropped file. Earlier results inside it are skipped on later runs.
+    fn beside_dir(&self) -> PathBuf {
+        let base = self.queued_inputs.first().and_then(|p| {
+            if p.is_dir() {
+                Some(p.clone())
+            } else {
+                p.parent().map(PathBuf::from)
+            }
+        });
+        base.unwrap_or_else(|| PathBuf::from(".")).join("PlumaJPG")
     }
 
     fn start_batch(&mut self, ctx: egui::Context) {
@@ -453,10 +471,12 @@ impl PlumaJpgApp {
 
     fn open_output_folder(&self) {
         let target = match self.output_choice {
-            OutputChoice::Directory => self
-                .output_dir
-                .clone()
-                .unwrap_or_else(|| PathBuf::from("plumajpg_out")),
+            OutputChoice::NextToPhotos | OutputChoice::Directory => {
+                match self.resolved_output_mode() {
+                    OutputMode::Directory(dir) => dir,
+                    _ => PathBuf::from("."),
+                }
+            }
             OutputChoice::Suffix | OutputChoice::Overwrite => self
                 .reports
                 .iter()
@@ -481,82 +501,69 @@ impl PlumaJpgApp {
     fn draw_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: Palette) {
         ui.horizontal(|ui| {
             // Custom vector brand mark
-            let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), egui::Sense::hover());
+            let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
             let painter = ui.painter();
-            painter.rect_filled(badge_rect, CornerRadius::same(10), p.accent);
+            painter.rect_filled(badge_rect, CornerRadius::same(9), p.accent);
             let center = badge_rect.center();
-            painter.circle_stroke(center, 10.5, Stroke::new(2.2, Color32::WHITE));
-            painter.circle_filled(center, 3.6, Color32::WHITE);
+            painter.circle_stroke(center, 9.5, Stroke::new(2.0, Color32::WHITE));
+            painter.circle_filled(center, 3.2, Color32::WHITE);
 
             ui.add_space(4.0);
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("PlumaJPG")
-                            .size(21.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    egui::Frame::NONE
-                        .fill(p.accent_soft)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(egui::Margin::symmetric(7, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("Perceptual JPEG")
-                                    .size(11.0)
-                                    .strong()
-                                    .color(p.accent),
-                            );
-                        });
-                });
-                ui.label(
-                    RichText::new("Reduce el peso de tus fotos manteniendo la calidad visual")
-                        .size(12.5)
-                        .color(p.text_muted),
-                );
-            });
+            ui.label(
+                RichText::new("PlumaJPG")
+                    .size(20.0)
+                    .strong()
+                    .color(p.text_primary),
+            );
+            ui.label(
+                RichText::new("Fotos más livianas, misma calidad")
+                    .size(13.0)
+                    .color(p.text_muted),
+            );
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Theme toggle pill
-                egui::Frame::NONE
-                    .fill(p.elevated)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(egui::Margin::symmetric(4, 3))
-                    .show(ui, |ui| {
-                        let dark_selected = self.theme == ThemeMode::Dark;
-                        if ui
-                            .selectable_label(!dark_selected, "Claro")
-                            .on_hover_text("Cambiar a tema claro")
-                            .clicked()
-                        {
-                            self.theme = ThemeMode::Light;
-                            self.theme.apply_visuals(ctx);
-                        }
-                        if ui
-                            .selectable_label(dark_selected, "Oscuro")
-                            .on_hover_text("Cambiar a tema oscuro")
-                            .clicked()
-                        {
-                            self.theme = ThemeMode::Dark;
-                            self.theme.apply_visuals(ctx);
-                        }
-                    });
+                let (theme_label, theme_hint) = match self.theme {
+                    ThemeMode::Dark => ("Tema claro", "Cambiar a colores claros"),
+                    ThemeMode::Light => ("Tema oscuro", "Cambiar a colores oscuros"),
+                };
+                if ui
+                    .add(egui::Button::new(RichText::new(theme_label).size(12.0)).frame(false))
+                    .on_hover_text(theme_hint)
+                    .clicked()
+                {
+                    self.theme = match self.theme {
+                        ThemeMode::Dark => ThemeMode::Light,
+                        ThemeMode::Light => ThemeMode::Dark,
+                    };
+                    self.theme.apply_visuals(ctx);
+                }
 
                 let adv_label = if self.show_advanced {
-                    "Ocultar avanzados"
+                    "Ocultar opciones"
                 } else {
-                    "Ajustes avanzados"
+                    "Más opciones"
                 };
                 if ui
                     .selectable_label(self.show_advanced, adv_label)
+                    .on_hover_text("Tamaño, nombre de los archivos y ajustes técnicos")
                     .clicked()
                 {
                     self.show_advanced = !self.show_advanced;
                 }
             });
         });
+    }
+
+    fn pick_photos(&mut self, ctx: &egui::Context) {
+        if let Some(files) = rfd::FileDialog::new()
+            .add_filter(
+                "Imágenes",
+                &["jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp"],
+            )
+            .pick_files()
+        {
+            self.add_paths(files, ctx);
+        }
     }
 
     fn draw_dropzone(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: Palette) {
@@ -571,281 +578,308 @@ impl PlumaJpgApp {
             .fill(fill)
             .stroke(Stroke::new(if is_hovering { 2.0 } else { 1.2 }, stroke_color))
             .corner_radius(CornerRadius::same(14))
-            .inner_margin(egui::Margin::symmetric(18, 16))
+            .inner_margin(egui::Margin::symmetric(18, 18))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    // Upload / photo vector badge
+                ui.set_min_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    // Upload arrow
                     let (icon_rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(48.0), egui::Sense::hover());
+                        ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
                     let painter = ui.painter();
-                    painter.rect_filled(icon_rect, CornerRadius::same(12), p.accent_soft);
+                    painter.rect_filled(icon_rect, CornerRadius::same(10), p.accent_soft);
                     let c = icon_rect.center();
-                    painter.line_segment(
-                        [Pos2::new(c.x, c.y + 9.0), Pos2::new(c.x, c.y - 9.0)],
-                        Stroke::new(2.4, p.accent),
-                    );
-                    painter.line_segment(
-                        [Pos2::new(c.x - 7.0, c.y - 2.0), Pos2::new(c.x, c.y - 9.0)],
-                        Stroke::new(2.4, p.accent),
-                    );
-                    painter.line_segment(
-                        [Pos2::new(c.x + 7.0, c.y - 2.0), Pos2::new(c.x, c.y - 9.0)],
-                        Stroke::new(2.4, p.accent),
-                    );
-                    painter.line_segment(
-                        [Pos2::new(c.x - 10.0, c.y + 12.0), Pos2::new(c.x + 10.0, c.y + 12.0)],
-                        Stroke::new(2.2, p.accent),
-                    );
+                    let s = Stroke::new(2.2, p.accent);
+                    painter.line_segment([Pos2::new(c.x, c.y + 7.0), Pos2::new(c.x, c.y - 8.0)], s);
+                    painter.line_segment([Pos2::new(c.x - 6.0, c.y - 2.0), Pos2::new(c.x, c.y - 8.0)], s);
+                    painter.line_segment([Pos2::new(c.x + 6.0, c.y - 2.0), Pos2::new(c.x, c.y - 8.0)], s);
+                    painter.line_segment([Pos2::new(c.x - 9.0, c.y + 11.0), Pos2::new(c.x + 9.0, c.y + 11.0)], s);
+                    ui.add_space(4.0);
 
+                    let headline = if is_hovering {
+                        "Suelta aquí tus fotos".to_string()
+                    } else if self.is_scanning() {
+                        "Buscando fotos…".to_string()
+                    } else if self.discovered_count == 1 {
+                        "1 foto lista".to_string()
+                    } else if self.discovered_count > 1 {
+                        format!("{} fotos listas", self.discovered_count)
+                    } else {
+                        "Arrastra tus fotos o carpetas aquí".to_string()
+                    };
+                    ui.label(
+                        RichText::new(headline)
+                            .size(17.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    let sub = if self.discovered_count > 0 {
+                        "Puedes arrastrar más fotos o carpetas aquí"
+                    } else {
+                        "JPG, PNG, WebP, TIFF o BMP"
+                    };
+                    ui.label(RichText::new(sub).size(12.5).color(p.text_muted));
                     ui.add_space(6.0);
-                    ui.vertical(|ui| {
-                        let headline = if is_hovering {
-                            "Suelta aquí para agregar a la cola"
-                        } else if self.is_scanning() {
-                            "Buscando imágenes…"
-                        } else if self.discovered_count > 0 {
-                            "Fotos listas para optimizar"
-                        } else {
-                            "Arrastra tus fotos o carpetas aquí"
-                        };
-                        ui.label(
-                            RichText::new(headline)
-                                .size(17.0)
-                                .strong()
-                                .color(p.text_primary),
-                        );
 
-                        let sub = if self.is_scanning() {
-                            format!(
-                                "Revisando {} ruta(s) seleccionada(s)",
-                                self.queued_inputs.len()
-                            )
-                        } else if self.discovered_count == 0 {
-                            "Soporta JPG, PNG, WebP, TIFF y BMP · Conserva EXIF, ICC y XMP".to_string()
-                        } else {
-                            format!(
-                                "{} imagen(es) detectada(s) en {} ruta(s) seleccionada(s)",
-                                self.discovered_count,
-                                self.queued_inputs.len()
-                            )
-                        };
-                        ui.label(RichText::new(sub).size(12.5).color(p.text_muted));
-                    });
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.is_running {
+                    ui.add_enabled_ui(!self.is_running, |ui| {
+                        // Center the button row by measuring it first.
+                        let show_clear = self.discovered_count > 0
+                            || !self.reports.is_empty()
+                            || self.is_scanning();
+                        let row_width = if show_clear { 384.0 } else { 280.0 };
+                        let pad = ((ui.available_width() - row_width) / 2.0).max(0.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad);
                             if ui
-                                .add_sized(
-                                    [128.0, 38.0],
-                                    egui::Button::new(RichText::new("Cancelar").strong())
-                                        .corner_radius(CornerRadius::same(9)),
-                                )
+                                .add_sized([130.0, 32.0], egui::Button::new("Agregar fotos"))
                                 .clicked()
-                                && let Some(flag) = &self.cancel_flag
                             {
-                                flag.store(true, Ordering::Relaxed);
+                                self.pick_photos(ctx);
                             }
-                        } else {
-                            let can_start = self.discovered_count > 0 && !self.is_scanning();
-                            let cta_fill = if can_start {
-                                p.accent
-                            } else {
-                                p.elevated
-                            };
-                            let cta_text_color = if can_start {
-                                Color32::WHITE
-                            } else {
-                                p.text_muted
-                            };
-                            let cta = egui::Button::new(
-                                RichText::new("Optimizar")
-                                    .size(14.5)
-                                    .strong()
-                                    .color(cta_text_color),
-                            )
-                            .fill(cta_fill)
-                            .corner_radius(CornerRadius::same(9))
-                            .min_size(Vec2::new(118.0, 38.0));
-
-                            if ui.add_enabled(can_start, cta).clicked() {
-                                if self.output_choice == OutputChoice::Overwrite {
-                                    self.confirm_overwrite = true;
-                                } else {
-                                    self.start_batch(ctx.clone());
-                                }
-                            }
-                            if self.is_scanning() {
-                                ui.add(egui::Spinner::new());
-                            }
-
-                            if (self.discovered_count > 0
-                                || !self.reports.is_empty()
-                                || self.is_scanning())
-                                && ui
-                                    .add_sized(
-                                        [78.0, 34.0],
-                                        egui::Button::new("Limpiar")
-                                            .corner_radius(CornerRadius::same(8)),
-                                    )
-                                    .clicked()
-                            {
-                                self.clear_queue();
-                            }
-
                             if ui
-                                .add_sized(
-                                    [96.0, 34.0],
-                                    egui::Button::new("+ Carpeta")
-                                        .corner_radius(CornerRadius::same(8)),
-                                )
+                                .add_sized([140.0, 32.0], egui::Button::new("Agregar carpeta"))
                                 .clicked()
                                 && let Some(dir) = rfd::FileDialog::new().pick_folder()
                             {
                                 self.add_paths(vec![dir], ctx);
                             }
-
-                            if ui
-                                .add_sized(
-                                    [86.0, 34.0],
-                                    egui::Button::new("+ Fotos")
-                                        .corner_radius(CornerRadius::same(8)),
-                                )
-                                .clicked()
-                                && let Some(files) = rfd::FileDialog::new()
-                                    .add_filter(
-                                        "Imágenes",
-                                        &["jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp"],
+                            if show_clear
+                                && ui
+                                    .add_sized(
+                                        [94.0, 32.0],
+                                        egui::Button::new(
+                                            RichText::new("Quitar todas").color(p.text_muted),
+                                        )
+                                        .frame(false),
                                     )
-                                    .pick_files()
+                                    .clicked()
                             {
-                                self.add_paths(files, ctx);
+                                self.clear_queue();
                             }
-                        }
+                        });
                     });
                 });
             });
     }
 
-    fn draw_settings_cards(&mut self, ui: &mut egui::Ui, p: Palette) {
+    fn draw_purpose(&mut self, ui: &mut egui::Ui, p: Palette) {
+        ui.label(
+            RichText::new("¿Para qué son las fotos?")
+                .size(14.0)
+                .strong()
+                .color(p.text_primary),
+        );
+        ui.add_space(2.0);
         ui.add_enabled_ui(!self.is_running, |ui| {
             ui.columns(3, |cols| {
-                // Card 1: Quality preset
-                draw_card(&mut cols[0], p, |ui| {
-                    ui.label(
-                        RichText::new("1. Calidad visual")
-                            .size(13.5)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui.add_space(2.0);
-
-                    ui.horizontal_wrapped(|ui| {
-                        select_chip(
-                            ui,
-                            &mut self.preset_kind,
-                            PresetKind::MaxQuality,
-                            "Máxima",
-                            p,
-                        );
-                        select_chip(
-                            ui,
-                            &mut self.preset_kind,
-                            PresetKind::Balanced,
-                            "Equilibrado",
-                            p,
-                        );
-                        select_chip(
-                            ui,
-                            &mut self.preset_kind,
-                            PresetKind::WebCompact,
-                            "Web",
-                            p,
-                        );
-                        select_chip(
-                            ui,
-                            &mut self.preset_kind,
-                            PresetKind::Custom,
-                            "Custom",
-                            p,
-                        );
-                    });
-
-                    let hint = match self.preset_kind {
-                        PresetKind::MaxQuality => {
-                            "Fidelidad máxima para archivo o impresión (SSIM2 ≥ 82)"
-                        }
-                        PresetKind::Balanced => {
-                            "Recomendado: ahorro alto sin pérdida visible"
-                        }
-                        PresetKind::WebCompact => {
-                            "Compresión agresiva ideal para web, catálogo o envío"
-                        }
-                        PresetKind::Custom => "Ajusta el umbral exacto de SSIMULACRA2",
-                    };
-                    ui.label(RichText::new(hint).size(11.5).color(p.text_muted));
-
-                    if self.preset_kind == PresetKind::Custom {
-                        ui.add(
-                            egui::Slider::new(&mut self.custom_ssim2, 55.0..=92.0)
-                                .text("SSIM2"),
-                        );
+                let options = [
+                    (PresetKind::MaxQuality, "Guardar o imprimir", "La máxima calidad"),
+                    (PresetKind::Balanced, "Uso general", "Recomendado"),
+                    (PresetKind::WebCompact, "Web y envío", "Lo más liviano"),
+                ];
+                for (col, (kind, title, sub)) in options.into_iter().enumerate() {
+                    if purpose_card(&mut cols[col], self.preset_kind == kind, title, sub, p) {
+                        self.preset_kind = kind;
                     }
-                });
+                }
+            });
+        });
+        if self.preset_kind == PresetKind::Custom {
+            ui.label(
+                RichText::new(format!(
+                    "Usando una calidad personalizada ({:.0}). Cámbiala en «Más opciones».",
+                    self.custom_ssim2
+                ))
+                .size(12.0)
+                .color(p.text_muted),
+            );
+        }
+    }
 
-                // Card 2: Max resolution
-                draw_card(&mut cols[1], p, |ui| {
-                    ui.label(
-                        RichText::new("2. Tamaño máximo")
-                            .size(13.5)
-                            .strong()
-                            .color(p.text_primary),
+    fn destination_text(&self) -> (String, bool) {
+        match self.output_choice {
+            OutputChoice::NextToPhotos => (
+                "Se guardan en una carpeta nueva «PlumaJPG» junto a tus fotos. Tus originales no se tocan."
+                    .to_string(),
+                false,
+            ),
+            OutputChoice::Directory => {
+                let name = self
+                    .output_dir
+                    .as_ref()
+                    .and_then(|d| d.file_name().and_then(|n| n.to_str()))
+                    .unwrap_or("PlumaJPG");
+                (
+                    format!("Se guardan en la carpeta «{name}». Tus originales no se tocan."),
+                    false,
+                )
+            }
+            OutputChoice::Suffix => {
+                let suffix = if self.suffix.trim().is_empty() {
+                    "_opt"
+                } else {
+                    self.suffix.trim()
+                };
+                (
+                    format!(
+                        "Se guardan junto a cada foto, con «{suffix}» al final del nombre. Tus originales no se tocan."
+                    ),
+                    false,
+                )
+            }
+            OutputChoice::Overwrite => (
+                "Las fotos optimizadas reemplazan a los originales.".to_string(),
+                true,
+            ),
+        }
+    }
+
+    fn draw_destination(&mut self, ui: &mut egui::Ui, p: Palette) {
+        let (text, is_warning) = self.destination_text();
+        ui.horizontal_wrapped(|ui| {
+            let color = if is_warning { p.warning } else { p.text_muted };
+            let label = ui.label(RichText::new(text).size(12.5).color(color));
+            if matches!(
+                self.output_choice,
+                OutputChoice::NextToPhotos | OutputChoice::Directory
+            ) && !self.queued_inputs.is_empty()
+                && let OutputMode::Directory(dir) = self.resolved_output_mode()
+            {
+                label.on_hover_text(dir.display().to_string());
+            }
+            if !self.is_running
+                && ui
+                    .add(
+                        egui::Button::new(RichText::new("Cambiar").size(12.5).color(p.accent))
+                            .frame(false),
+                    )
+                    .clicked()
+            {
+                self.show_advanced = true;
+            }
+        });
+    }
+
+    fn draw_main_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: Palette) {
+        let size = Vec2::new(ui.available_width(), 44.0);
+        if self.is_running {
+            let btn = egui::Button::new(RichText::new("Cancelar").size(15.0).strong())
+                .corner_radius(CornerRadius::same(10));
+            if ui.add_sized(size, btn).clicked()
+                && let Some(flag) = &self.cancel_flag
+            {
+                flag.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+
+        let label = if self.is_scanning() {
+            "Buscando fotos…".to_string()
+        } else if self.discovered_count == 0 {
+            "Agrega fotos para empezar".to_string()
+        } else if self.discovered_count == 1 {
+            "Optimizar 1 foto".to_string()
+        } else {
+            format!("Optimizar {} fotos", self.discovered_count)
+        };
+        let btn = egui::Button::new(
+            RichText::new(label)
+                .size(15.0)
+                .strong()
+                .color(Color32::WHITE),
+        )
+        .fill(p.accent)
+        .corner_radius(CornerRadius::same(10));
+
+        if ui.add_sized(size, btn).clicked() && !self.is_scanning() {
+            if self.discovered_count == 0 {
+                self.pick_photos(ctx);
+            } else if self.output_choice == OutputChoice::Overwrite {
+                self.confirm_overwrite = true;
+            } else {
+                self.start_batch(ctx.clone());
+            }
+        }
+    }
+
+    fn draw_advanced(&mut self, ui: &mut egui::Ui, p: Palette) {
+        let heading = |ui: &mut egui::Ui, text: &str| {
+            ui.label(
+                RichText::new(text)
+                    .size(13.0)
+                    .strong()
+                    .color(p.text_primary),
+            );
+        };
+
+        ui.add_enabled_ui(!self.is_running, |ui| {
+            draw_card(ui, p, |ui| {
+                ui.columns(2, |cols| {
+                    // Left: where and how big.
+                    let ui = &mut cols[0];
+                    heading(ui, "Dónde guardar");
+                    ui.radio_value(
+                        &mut self.output_choice,
+                        OutputChoice::NextToPhotos,
+                        "En una carpeta nueva «PlumaJPG» junto a tus fotos",
                     );
-                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        ui.radio_value(
+                            &mut self.output_choice,
+                            OutputChoice::Directory,
+                            "En otra carpeta",
+                        );
+                        if self.output_choice == OutputChoice::Directory {
+                            let name = self
+                                .output_dir
+                                .as_ref()
+                                .and_then(|d| d.file_name().and_then(|n| n.to_str()))
+                                .unwrap_or("sin elegir")
+                                .to_string();
+                            if ui.small_button("Elegir…").clicked()
+                                && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                            {
+                                self.output_dir = Some(dir);
+                            }
+                            ui.label(RichText::new(name).size(12.0).color(p.text_muted));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.radio_value(
+                            &mut self.output_choice,
+                            OutputChoice::Suffix,
+                            "Junto a cada foto, con",
+                        );
+                        ui.add(egui::TextEdit::singleline(&mut self.suffix).desired_width(56.0));
+                        ui.label(RichText::new("en el nombre").size(12.0).color(p.text_muted));
+                    });
+                    ui.radio_value(
+                        &mut self.output_choice,
+                        OutputChoice::Overwrite,
+                        RichText::new("Reemplazar los originales").color(p.warning),
+                    );
 
+                    ui.add_space(6.0);
+                    heading(ui, "Reducir tamaño");
                     ui.horizontal(|ui| {
                         egui::ComboBox::from_id_salt("resize_preset")
-                            .width(170.0)
-                            .selected_text(match self.resize_preset {
-                                ResizePreset::Original => "Mantener original",
-                                ResizePreset::Uhd4k => "4K · 3840 px",
-                                ResizePreset::Web2048 => "Web · 2048 px",
-                                ResizePreset::FullHd => "Full HD · 1920 px",
-                                ResizePreset::Social1200 => "Redes · 1200 px",
-                                ResizePreset::Custom => "Personalizado",
-                            })
+                            .width(190.0)
+                            .selected_text(resize_label(self.resize_preset))
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.resize_preset,
+                                for preset in [
                                     ResizePreset::Original,
-                                    "Mantener original",
-                                );
-                                ui.selectable_value(
-                                    &mut self.resize_preset,
                                     ResizePreset::Uhd4k,
-                                    "4K · 3840 px",
-                                );
-                                ui.selectable_value(
-                                    &mut self.resize_preset,
                                     ResizePreset::Web2048,
-                                    "Web · 2048 px",
-                                );
-                                ui.selectable_value(
-                                    &mut self.resize_preset,
                                     ResizePreset::FullHd,
-                                    "Full HD · 1920 px",
-                                );
-                                ui.selectable_value(
-                                    &mut self.resize_preset,
                                     ResizePreset::Social1200,
-                                    "Redes · 1200 px",
-                                );
-                                ui.selectable_value(
-                                    &mut self.resize_preset,
                                     ResizePreset::Custom,
-                                    "Personalizado",
-                                );
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.resize_preset,
+                                        preset,
+                                        resize_label(preset),
+                                    );
+                                }
                             });
-
                         if self.resize_preset == ResizePreset::Custom {
                             ui.add(
                                 egui::DragValue::new(&mut self.custom_max_dim)
@@ -854,146 +888,103 @@ impl PlumaJpgApp {
                             );
                         }
                     });
-
                     ui.label(
-                        RichText::new(
-                            "Si la foto supera ese lado largo, se reduce suavemente con Lanczos3.",
-                        )
-                        .size(11.5)
-                        .color(p.text_muted),
+                        RichText::new("Achica solo las fotos más grandes que esa medida.")
+                            .size(11.5)
+                            .color(p.text_muted),
                     );
-                });
 
-                // Card 3: Output destination
-                draw_card(&mut cols[2], p, |ui| {
-                    ui.label(
-                        RichText::new("3. Dónde guardar")
-                            .size(13.5)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui.add_space(2.0);
-
-                    ui.horizontal_wrapped(|ui| {
-                        select_chip(
-                            ui,
-                            &mut self.output_choice,
-                            OutputChoice::Suffix,
-                            "Sufijo",
-                            p,
-                        );
-                        select_chip(
-                            ui,
-                            &mut self.output_choice,
-                            OutputChoice::Directory,
-                            "Carpeta",
-                            p,
-                        );
-                        select_chip(
-                            ui,
-                            &mut self.output_choice,
-                            OutputChoice::Overwrite,
-                            "Reemplazar",
-                            p,
-                        );
-                    });
-
-                    match self.output_choice {
-                        OutputChoice::Suffix => {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Nombre:").size(12.0).color(p.text_muted));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.suffix)
-                                        .desired_width(90.0),
-                                );
-                                ui.label(
-                                    RichText::new("foto_opt.jpg")
-                                        .size(11.5)
-                                        .color(p.text_muted),
-                                );
-                            });
-                        }
-                        OutputChoice::Directory => {
-                            ui.horizontal(|ui| {
-                                if ui.button("Elegir...").clicked()
-                                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
-                                {
-                                    self.output_dir = Some(dir);
-                                }
-                                let path_text = self
-                                    .output_dir
-                                    .as_ref()
-                                    .and_then(|d| d.file_name().and_then(|n| n.to_str()))
-                                    .unwrap_or("plumajpg_out");
-                                ui.label(RichText::new(path_text).size(12.0).color(p.text_muted));
-                            });
-                        }
-                        OutputChoice::Overwrite => {
-                            ui.label(
-                                RichText::new("Sobrescribe los JPEG originales de forma segura.")
-                                    .size(11.5)
-                                    .color(p.warning),
-                            );
-                        }
+                    // Right: quality and technical settings.
+                    let ui = &mut cols[1];
+                    heading(ui, "Calidad");
+                    let mut custom = self.preset_kind == PresetKind::Custom;
+                    if ui
+                        .checkbox(&mut custom, "Elegir la calidad a mano")
+                        .changed()
+                    {
+                        self.preset_kind = if custom {
+                            PresetKind::Custom
+                        } else {
+                            PresetKind::Balanced
+                        };
                     }
-                });
-            });
+                    if self.preset_kind == PresetKind::Custom {
+                        ui.add(
+                            egui::Slider::new(&mut self.custom_ssim2, 55.0..=92.0)
+                                .step_by(0.5)
+                                .text("calidad"),
+                        )
+                        .on_hover_text(
+                            "Nivel de calidad SSIMULACRA2: 70 ≈ web, 75 ≈ uso general, 82 ≈ máxima",
+                        );
+                    }
 
-            if self.show_advanced {
-                ui.add_space(4.0);
-                draw_card(ui, p, |ui| {
+                    ui.add_space(6.0);
+                    heading(ui, "Ajustes técnicos");
+                    ui.checkbox(
+                        &mut self.preserve_metadata,
+                        "Conservar los datos de la foto (fecha, cámara, GPS, color)",
+                    );
+                    ui.checkbox(
+                        &mut self.keep_original_if_larger,
+                        "Si no se puede achicar, dejar la foto como está",
+                    );
+                    ui.checkbox(&mut self.progressive, "Carga progresiva (para web)");
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new("Avanzado:")
-                                .size(12.5)
-                                .strong()
-                                .color(p.text_primary),
-                        );
-                        ui.checkbox(&mut self.preserve_metadata, "Preservar EXIF / ICC / XMP");
-                        ui.checkbox(&mut self.progressive, "JPEG progresivo");
-                        ui.checkbox(
-                            &mut self.keep_original_if_larger,
-                            "Conservar original si no reduce",
-                        );
-                    });
-                    // Encoding choices on their own line so they never get cut at the edge.
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Croma:").size(12.0).color(p.text_muted));
-                        ui.selectable_value(&mut self.chroma, ChromaMode::Auto, "Auto");
+                        ui.label(RichText::new("Color:").size(12.0).color(p.text_muted));
+                        ui.selectable_value(&mut self.chroma, ChromaMode::Auto, "Automático");
                         ui.selectable_value(&mut self.chroma, ChromaMode::Yuv420, "4:2:0");
                         ui.selectable_value(&mut self.chroma, ChromaMode::Yuv444, "4:4:4");
-                        ui.separator();
-                        ui.label(RichText::new("Compresor:").size(12.0).color(p.text_muted));
-                        ui.selectable_value(&mut self.encoder, EncoderBackend::Mozjpeg, "Máximo")
-                            .on_hover_text("mozjpeg: archivos más pequeños, más lento");
-                        ui.selectable_value(&mut self.encoder, EncoderBackend::Classic, "Rápido")
-                            .on_hover_text("Unas 2 veces más veloz, archivos ~12% más grandes");
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Velocidad:").size(12.0).color(p.text_muted));
+                        ui.selectable_value(
+                            &mut self.encoder,
+                            EncoderBackend::Mozjpeg,
+                            "Archivos más livianos",
+                        )
+                        .on_hover_text("mozjpeg: archivos más pequeños, más lento");
+                        ui.selectable_value(&mut self.encoder, EncoderBackend::Classic, "Más rápido")
+                            .on_hover_text("Unas 2 veces más veloz, archivos ~12 % más grandes");
                     });
                 });
-            }
+            });
         });
     }
 
-    fn draw_stats_and_progress(&self, ui: &mut egui::Ui, p: Palette) {
-        if !self.is_running && self.total_to_process == 0 && self.reports.is_empty() {
-            draw_card(ui, p, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Cómo empezar:")
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui.label(
-                        RichText::new(
-                            "1) Arrastra fotos o carpetas arriba   ·   2) Elige calidad y destino   ·   3) Pulsa Optimizar",
-                        )
-                        .color(p.text_muted),
-                    );
-                });
-            });
+    fn draw_progress_and_summary(&self, ui: &mut egui::Ui, p: Palette) {
+        if self.is_running {
+            let progress = if self.total_to_process > 0 {
+                self.processed_count as f32 / self.total_to_process as f32
+            } else {
+                0.0
+            };
+            let text = if self.total_to_process == 0 {
+                "Preparando…".to_string()
+            } else {
+                format!(
+                    "Optimizando {} de {}…",
+                    (self.processed_count + 1).min(self.total_to_process),
+                    self.total_to_process
+                )
+            };
+            ui.label(RichText::new(text).size(13.0).color(p.text_primary));
+            // Drawn by hand so the track stays visible on the dark canvas.
+            let (rect, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), 10.0),
+                egui::Sense::hover(),
+            );
+            let painter = ui.painter();
+            painter.rect_filled(rect, CornerRadius::same(5), p.elevated);
+            let mut done = rect;
+            done.set_width((rect.width() * progress).max(10.0));
+            painter.rect_filled(done, CornerRadius::same(5), p.accent);
             return;
         }
 
+        let Some(summary) = &self.last_summary else {
+            return;
+        };
         let saved = self.live_original_bytes.saturating_sub(self.live_final_bytes);
         let pct = if self.live_original_bytes > 0 {
             saved as f64 / self.live_original_bytes as f64 * 100.0
@@ -1001,100 +992,68 @@ impl PlumaJpgApp {
             0.0
         };
 
-        ui.columns(3, |cols| {
-            // KPI 1: Total savings
-            draw_card(&mut cols[0], p, |ui| {
-                ui.label(RichText::new("Ahorro total").size(12.0).color(p.text_muted));
+        egui::Frame::NONE
+            .fill(p.success_soft)
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("-{pct:.1}%"))
-                            .size(22.0)
+                    ui.vertical(|ui| {
+                        let lead = if summary.cancelled { "Cancelado" } else { "Listo" };
+                        ui.label(
+                            RichText::new(format!(
+                                "{lead}: ahorraste {} ({pct:.0} %)",
+                                format_bytes(saved)
+                            ))
+                            .size(16.0)
                             .strong()
                             .color(p.success),
-                    );
-                    ui.label(
-                        RichText::new(format!("({} liberados)", format_bytes(saved)))
-                            .size(12.5)
-                            .color(p.text_muted),
-                    );
+                        );
+                        let mut parts = Vec::new();
+                        match summary.optimized_count {
+                            0 => {}
+                            1 => parts.push("1 foto optimizada".to_string()),
+                            n => parts.push(format!("{n} fotos optimizadas")),
+                        }
+                        match summary.kept_original_count {
+                            0 => {}
+                            1 => parts.push("1 ya estaba óptima".to_string()),
+                            n => parts.push(format!("{n} ya estaban óptimas")),
+                        }
+                        if summary.failed_count > 0 {
+                            parts.push(format!("{} con error", summary.failed_count));
+                        }
+                        let mut detail = format!(
+                            "{} → {}",
+                            format_bytes(self.live_original_bytes),
+                            format_bytes(self.live_final_bytes)
+                        );
+                        if !parts.is_empty() {
+                            detail = format!("{detail} · {}", parts.join(" · "));
+                        }
+                        ui.label(RichText::new(detail).size(12.5).color(p.text_muted));
+                        if self.skipped_previous > 0 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Se omitieron {} archivos que ya eran resultados de PlumaJPG.",
+                                    self.skipped_previous
+                                ))
+                                .size(11.5)
+                                .color(p.text_muted),
+                            );
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_sized([130.0, 34.0], egui::Button::new("Abrir carpeta"))
+                            .clicked()
+                        {
+                            self.open_output_folder();
+                        }
+                    });
                 });
             });
-
-            // KPI 2: Weight comparison
-            draw_card(&mut cols[1], p, |ui| {
-                ui.label(RichText::new("Peso total").size(12.0).color(p.text_muted));
-                ui.label(
-                    RichText::new(format!(
-                        "{}  ->  {}",
-                        format_bytes(self.live_original_bytes),
-                        format_bytes(self.live_final_bytes)
-                    ))
-                    .size(18.0)
-                    .strong()
-                    .color(p.text_primary),
-                );
-            });
-
-            // KPI 3: Progress / Summary + Open folder button
-            draw_card(&mut cols[2], p, |ui| {
-                // Title row carries the button, so the summary below gets the full width.
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Progreso").size(12.0).color(p.text_muted));
-                    if !self.is_running && !self.reports.is_empty() {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Abrir carpeta").clicked() {
-                                self.open_output_folder();
-                            }
-                        });
-                    }
-                });
-                let summary_line = if let Some(s) = &self.last_summary {
-                    let tag = if s.cancelled { "Cancelado" } else { "Completado" };
-                    format!(
-                        "{tag} · {} ok / {} orig / {} err",
-                        s.optimized_count, s.kept_original_count, s.failed_count
-                    )
-                } else if self.total_to_process == 0 {
-                    "Preparando lote…".to_string()
-                } else {
-                    format!(
-                        "Procesando {} de {}",
-                        self.processed_count, self.total_to_process
-                    )
-                };
-                ui.label(
-                    RichText::new(summary_line)
-                        .size(14.5)
-                        .strong()
-                        .color(p.text_primary),
-                );
-                if self.skipped_previous > 0 {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} resultado(s) de una ejecución anterior omitido(s)",
-                            self.skipped_previous
-                        ))
-                        .size(11.5)
-                        .color(p.text_muted),
-                    );
-                }
-            });
-        });
-
-        if self.is_running || self.processed_count < self.total_to_process {
-            ui.add_space(4.0);
-            let progress = if self.total_to_process > 0 {
-                self.processed_count as f32 / self.total_to_process as f32
-            } else {
-                0.0
-            };
-            ui.add(
-                egui::ProgressBar::new(progress)
-                    .fill(p.accent)
-                    .desired_height(10.0)
-                    .animate(self.is_running),
-            );
-        }
     }
 
     fn draw_overwrite_modal(&mut self, ctx: &egui::Context, p: Palette) {
@@ -1156,15 +1115,8 @@ impl PlumaJpgApp {
         }
 
         const ROW_HEIGHT: f32 = 26.0;
-        const COLUMN_SHARES: [f32; 6] = [0.25, 0.12, 0.11, 0.11, 0.17, 0.24];
-        const HEADERS: [&str; 6] = [
-            "Archivo",
-            "Resolución",
-            "Original",
-            "Final",
-            "Ahorro",
-            "Estado / Calidad",
-        ];
+        const COLUMN_SHARES: [f32; 5] = [0.34, 0.13, 0.13, 0.14, 0.26];
+        const HEADERS: [&str; 5] = ["Foto", "Antes", "Después", "Ahorro", "Estado"];
 
         draw_card(ui, p, |ui| {
             let total_width = ui.available_width();
@@ -1198,7 +1150,7 @@ impl PlumaJpgApp {
 /// Lays out one fixed-height table row, calling `cell` once per column.
 fn table_row(
     ui: &mut egui::Ui,
-    widths: &[f32; 6],
+    widths: &[f32; 5],
     height: f32,
     stripe: Option<Color32>,
     mut cell: impl FnMut(&mut egui::Ui, usize),
@@ -1227,8 +1179,40 @@ fn table_row(
     }
 }
 
+/// Technical details shown on hover over the status, so the table itself stays plain.
+fn technical_details(report: &FileReport) -> String {
+    let size = if report.width > 0 {
+        format!("{}×{} px", report.width, report.height)
+    } else {
+        String::new()
+    };
+    let detail = match &report.status {
+        FileStatus::Optimized {
+            chosen_quality,
+            ssimulacra2,
+            resized,
+        } => {
+            let score = ssimulacra2
+                .map(|s| format!("{s:.1}"))
+                .unwrap_or_else(|| "-".into());
+            let resized = if *resized { " · tamaño reducido" } else { "" };
+            format!("Calidad JPEG {chosen_quality} · SSIMULACRA2 {score}{resized}")
+        }
+        FileStatus::Lossless => "Recomprimida sin pérdida: los píxeles son idénticos".into(),
+        FileStatus::KeptOriginal => "No se logró achicar sin perder calidad".into(),
+        FileStatus::Failed(err) => err.clone(),
+    };
+    let out = report
+        .output_path
+        .as_ref()
+        .map(|o| format!("\n→ {}", o.display()))
+        .unwrap_or_default();
+    format!("{size}\n{detail}{out}").trim_start().to_string()
+}
+
 fn draw_result_cell(ui: &mut egui::Ui, report: &FileReport, col: usize, p: Palette) {
     let text = |ui: &mut egui::Ui, rich: RichText| ui.add(egui::Label::new(rich).truncate());
+    let failed = matches!(report.status, FileStatus::Failed(_));
     match col {
         0 => {
             let name = report
@@ -1236,117 +1220,47 @@ fn draw_result_cell(ui: &mut egui::Ui, report: &FileReport, col: usize, p: Palet
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("archivo");
-            let hover = match &report.output_path {
-                Some(out) => format!("{}\n→ {}", report.input_path.display(), out.display()),
-                None => report.input_path.display().to_string(),
-            };
-            text(ui, RichText::new(name).color(p.text_primary)).on_hover_text(hover);
+            text(ui, RichText::new(name).color(p.text_primary))
+                .on_hover_text(report.input_path.display().to_string());
         }
         1 => {
-            if report.width > 0 {
-                text(
-                    ui,
-                    RichText::new(format!("{}×{}", report.width, report.height))
-                        .color(p.text_muted),
-                );
-            } else {
-                text(ui, RichText::new("-").color(p.text_muted));
-            }
-        }
-        2 => {
             text(
                 ui,
                 RichText::new(format_bytes(report.original_size as u64)).color(p.text_muted),
             );
         }
-        3 => {
-            text(
-                ui,
-                RichText::new(format_bytes(report.final_size as u64)).color(p.text_primary),
-            );
+        2 => {
+            let value = if failed {
+                "-".to_string()
+            } else {
+                format_bytes(report.final_size as u64)
+            };
+            text(ui, RichText::new(value).color(p.text_primary));
         }
-        4 => match &report.status {
-            FileStatus::Optimized { .. } => {
-                egui::Frame::NONE
-                    .fill(p.success_soft)
-                    .corner_radius(CornerRadius::same(5))
-                    .inner_margin(egui::Margin::symmetric(6, 2))
-                    .show(ui, |ui| {
-                        text(
-                            ui,
-                            RichText::new(format!(
-                                "-{:.1}% · {}",
-                                report.savings_percent(),
-                                format_bytes(report.bytes_saved() as u64)
-                            ))
-                            .size(12.0)
-                            .strong()
-                            .color(p.success),
-                        );
-                    });
-            }
-            FileStatus::Lossless => {
+        3 => {
+            if failed || report.bytes_saved() == 0 {
+                text(ui, RichText::new("-").color(p.text_muted));
+            } else {
                 text(
                     ui,
-                    RichText::new(format!(
-                        "-{:.1}% · {}",
-                        report.savings_percent(),
-                        format_bytes(report.bytes_saved() as u64)
-                    ))
-                    .size(12.0)
-                    .color(p.success),
+                    RichText::new(format!("{:.0} % menos", report.savings_percent()))
+                        .strong()
+                        .color(p.success),
                 );
             }
-            FileStatus::KeptOriginal => {
-                text(ui, RichText::new("0%").color(p.text_muted));
-            }
-            FileStatus::Failed(_) => {
-                text(ui, RichText::new("-").color(p.error));
-            }
-        },
-        _ => match &report.status {
-            FileStatus::Optimized {
-                chosen_quality,
-                ssimulacra2,
-                resized,
-            } => {
-                let score_txt = ssimulacra2
-                    .map(|s| format!("{s:.1}"))
-                    .unwrap_or_else(|| "-".into());
-                let resize_tag = if *resized { " · resize" } else { "" };
-                text(
-                    ui,
-                    RichText::new(format!("q={chosen_quality} · SSIM2 {score_txt}{resize_tag}"))
-                        .size(12.0)
-                        .color(p.text_muted),
-                );
-            }
-            FileStatus::Lossless => {
-                text(
-                    ui,
-                    RichText::new("Sin pérdida · mismos píxeles")
-                        .size(12.0)
-                        .color(p.text_muted),
-                );
-            }
-            FileStatus::KeptOriginal => {
-                text(
-                    ui,
-                    RichText::new("Original conservado (ya óptimo)")
-                        .size(12.0)
-                        .color(p.text_muted),
-                );
-            }
-            FileStatus::Failed(err) => {
-                text(
-                    ui,
-                    RichText::new(format!("Error: {err}"))
-                        .size(12.0)
-                        .color(p.error),
-                )
-                .on_hover_text(err.as_str());
-            }
-        },
+        }
+        _ => {
+            let (label, color) = match &report.status {
+                FileStatus::Optimized { resized: true, .. } => {
+                    ("Optimizada y achicada", p.text_muted)
+                }
+                FileStatus::Optimized { .. } | FileStatus::Lossless => ("Optimizada", p.text_muted),
+                FileStatus::KeptOriginal => ("Ya estaba óptima", p.text_muted),
+                FileStatus::Failed(_) => ("No se pudo procesar", p.error),
+            };
+            text(ui, RichText::new(label).size(12.5).color(color))
+                .on_hover_text(technical_details(report));
+        }
     }
 }
 
@@ -1362,21 +1276,41 @@ fn draw_card(ui: &mut egui::Ui, p: Palette, add_contents: impl FnOnce(&mut egui:
         });
 }
 
-fn select_chip<T: PartialEq>(
-    ui: &mut egui::Ui,
-    current: &mut T,
-    value: T,
-    label: &str,
-    p: Palette,
-) {
-    let selected = *current == value;
-    let fill = if selected { p.accent } else { p.elevated };
-    let text_color = if selected { Color32::WHITE } else { p.text_primary };
-    let btn = egui::Button::new(RichText::new(label).size(12.5).color(text_color))
+/// One of the "¿Para qué son las fotos?" choices; returns true when clicked.
+fn purpose_card(ui: &mut egui::Ui, selected: bool, title: &str, sub: &str, p: Palette) -> bool {
+    let (fill, stroke) = if selected {
+        (p.accent_soft, Stroke::new(2.0, p.accent))
+    } else {
+        (p.card, Stroke::new(1.0, p.border))
+    };
+    let response = egui::Frame::NONE
         .fill(fill)
-        .corner_radius(CornerRadius::same(7));
-    if ui.add(btn).clicked() {
-        *current = value;
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new(title).size(14.0).strong().color(p.text_primary));
+            ui.label(RichText::new(sub).size(12.0).color(if selected {
+                p.accent
+            } else {
+                p.text_muted
+            }));
+        })
+        .response
+        .interact(egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.clicked()
+}
+
+fn resize_label(preset: ResizePreset) -> &'static str {
+    match preset {
+        ResizePreset::Original => "No reducir",
+        ResizePreset::Uhd4k => "4K (3840 px)",
+        ResizePreset::Web2048 => "Web (2048 px)",
+        ResizePreset::FullHd => "Full HD (1920 px)",
+        ResizePreset::Social1200 => "Redes sociales (1200 px)",
+        ResizePreset::Custom => "Otra medida",
     }
 }
 
@@ -1400,12 +1334,22 @@ impl eframe::App for PlumaJpgApp {
                 ui.add_space(12.0);
 
                 self.draw_dropzone(ui, &ctx, p);
+                ui.add_space(12.0);
+
+                if self.show_advanced {
+                    self.draw_advanced(ui, p);
+                    ui.add_space(10.0);
+                }
+
+                self.draw_purpose(ui, p);
+                ui.add_space(6.0);
+                self.draw_destination(ui, p);
+                ui.add_space(8.0);
+
+                self.draw_main_button(ui, &ctx, p);
                 ui.add_space(10.0);
 
-                self.draw_settings_cards(ui, p);
-                ui.add_space(10.0);
-
-                self.draw_stats_and_progress(ui, p);
+                self.draw_progress_and_summary(ui, p);
                 ui.add_space(8.0);
 
                 self.draw_results_table(ui, p);

@@ -10,7 +10,7 @@ Optimizador perceptual de imágenes JPEG escrito en Rust: reduce mucho el peso d
 
 ### Qué hace
 - **Búsqueda perceptual (`SSIMULACRA2`)**: en lugar de aplicar una calidad fija a todas las fotos, busca para cada una la calidad mínima (`q`) que mantiene la fidelidad visual por encima del umbral del preset elegido.
-- **Compresor mozjpeg (`mozjpeg-rs`)**: cuantización trellis, *deringing* y tablas de cuantización perceptuales (Klein), con el color 5 puntos de calidad por encima del brillo, y salida JPEG progresiva estándar compatible con cualquier visor. En 12 fotos de cámara deja archivos ~18 % más pequeños que un compresor JPEG estándar con la misma calidad real (medida en toda la imagen). Con `--fast` (o "Compresor: Rápido" en la interfaz) usa `jpeg-encoder`: unas 2 veces más veloz en lote, archivos ~12 % más grandes.
+- **Compresor mozjpeg (`mozjpeg-rs`)**: cuantización trellis, *deringing* y tablas de cuantización perceptuales (Klein), con el color 5 puntos de calidad por encima del brillo, y salida JPEG progresiva estándar compatible con cualquier visor. En 12 fotos de cámara deja archivos ~18 % más pequeños que un compresor JPEG estándar con la misma calidad real (medida en toda la imagen). Con `--fast` (o "Velocidad: Más rápido" en *Más opciones*) usa `jpeg-encoder`: unas 2 veces más veloz en lote, archivos ~12 % más grandes.
 - **Evaluación de toda la foto**: mide la calidad en 24 teselas de 512 px repartidas por toda la imagen, así ninguna zona queda sin revisar y la calidad sale pareja entre fotos. Compara el croma 4:2:0 contra 4:4:4 con una muestra de toda la foto.
 - **Optimización sin pérdida (`tzim`)**: si recomprimir no compensa, reescribe la codificación interna del JPEG original (tablas Huffman óptimas) sin tocar un solo píxel, y lo verifica con un segundo decodificador antes de usarlo.
 - **Preservación de metadatos (`img-parts`)**: conserva `EXIF`, perfil de color `ICC` y `XMP` (o aplica la orientación EXIF a los píxeles si eliges `--strip-metadata`).
@@ -26,7 +26,7 @@ Descarga `plumajpg.exe` (Windows x64) desde la página de [Releases](https://git
 
 ### Uso
 
-**Interfaz gráfica**: abre `plumajpg.exe` con doble clic (o ejecútalo con `--gui`). Arrastra fotos o carpetas a la ventana y pulsa *Optimizar*.
+**Interfaz gráfica**: abre `plumajpg.exe` con doble clic (o ejecútalo con `--gui`). Arrastra fotos o carpetas a la ventana, elige para qué son (*Guardar o imprimir*, *Uso general* o *Web y envío*) y pulsa *Optimizar*. Las fotos optimizadas se guardan en una carpeta nueva `PlumaJPG` junto a las originales; el resto de los ajustes está en *Más opciones*.
 
 **Línea de comandos**:
 ```powershell
@@ -81,7 +81,7 @@ Get `plumajpg.exe` (Windows x64) from the [Releases](https://github.com/OberonRe
 
 ### Usage
 
-**Desktop app**: double-click `plumajpg.exe` (or run it with `--gui`). Drag photos or folders into the window and press *Optimizar* (the interface is in Spanish).
+**Desktop app**: double-click `plumajpg.exe` (or run it with `--gui`). Drag photos or folders into the window, choose what they are for (*Guardar o imprimir*, *Uso general* or *Web y envío*) and press *Optimizar* (the interface is in Spanish). Optimized photos go into a new `PlumaJPG` folder next to the originals; every other setting is under *Más opciones*.
 
 **Command line**:
 ```powershell

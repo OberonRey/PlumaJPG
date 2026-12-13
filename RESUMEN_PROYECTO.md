@@ -94,11 +94,12 @@ En lugar de comprimir todas las imágenes con una calidad fija, busca para cada 
 - Códigos de salida: `0` éxito, `1` sin imágenes por optimizar, `2` si hubo errores.
 
 ### `src/gui.rs`
-- Ventana `eframe`/`egui` (`1040×740`, mínimo `820×580`) con drag & drop, temas Oscuro y Claro.
+- Ventana `eframe`/`egui` (`1040×740`, mínimo `820×580`) con drag & drop. El tema (claro u oscuro) sigue al de Windows y se cambia con un botón pequeño.
+- Diseño simple para usuarios no técnicos (2026-12-13): zona para soltar fotos, una sola pregunta "¿Para qué son las fotos?" (*Guardar o imprimir* = Máxima, *Uso general* = Equilibrado, *Web y envío* = Web), una frase que dice dónde se guardan, un botón grande "Optimizar N fotos" y un resumen "Listo: ahorraste X (Y %)" con *Abrir carpeta*.
 - La búsqueda de imágenes y la preparación del lote corren fuera del hilo de la interfaz.
-- Tarjetas: *Calidad visual*, *Tamaño máximo*, *Dónde guardar*. "Reemplazar" pide confirmación.
-- *Ajustes avanzados*: metadatos, progresivo, conservar original, croma y compresor (`Máximo` / `Rápido`).
-- Resultados: KPIs en vivo, barra de progreso y tabla virtualizada (solo dibuja las filas visibles).
+- Destino por defecto: carpeta nueva `PlumaJPG` dentro de la carpeta soltada (o junto al primer archivo), en modo `Directory`; los resultados que ya están ahí se omiten en la siguiente pasada.
+- *Más opciones* (cerrado por defecto): dónde guardar (carpeta `PlumaJPG`, otra carpeta, sufijo en el nombre o reemplazar originales, que pide confirmación), reducir tamaño, calidad a mano (SSIMULACRA2), metadatos, conservar original, progresivo, color (croma) y velocidad (compresor).
+- Resultados: barra de progreso y tabla virtualizada (Foto · Antes · Después · Ahorro · Estado, solo dibuja las filas visibles); los datos técnicos (calidad JPEG, SSIMULACRA2, resolución) aparecen al pasar el mouse sobre el estado.
 
 ---
 
