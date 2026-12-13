@@ -1,7 +1,7 @@
 # PlumaJPG — Respaldo Técnico y Estado del Proyecto
 
 > **Última actualización verificada:** 2026-12-11
-> **Versión:** `0.2.0` (Rust `edition = "2024"`)
+> **Versión:** `0.3.0` (Rust `edition = "2024"`)
 
 Este documento resume la arquitectura, funcionalidades, decisiones técnicas y estado actual de **PlumaJPG** para facilitar la continuidad del desarrollo.
 
