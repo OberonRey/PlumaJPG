@@ -885,13 +885,33 @@ fn encode_jpeg(
             } else {
                 Subsampling::S444
             };
+            let index = codec.quant.mozjpeg_index();
             Ok(mozjpeg_rs::Encoder::new(preset)
                 .quality(quality)
                 .subsampling(subsampling)
-                .quant_tables(codec.quant.mozjpeg_index())
+                .quant_tables(index)
+                .custom_chroma_qtable(chroma_table(index, quality))
                 .encode_rgb(rgb, width as u32, height as u32)?)
         }
     }
+}
+
+/// Quality points the chroma table gets above the luma table (mozjpeg backend). SSIMULACRA2
+/// weighs color errors heavily: on 12 camera photos at equal whole-frame score, +5 gave 1.6 %
+/// smaller files than equal qualities (+3 and +7 slightly less; lowering chroma quality cost
+/// more in the weakest areas than it saved).
+const CHROMA_QUALITY_BOOST: u8 = 5;
+
+/// Chroma base table pre-scaled so that, after the encoder's own scaling at `quality`, it
+/// equals the table's chroma at `quality + CHROMA_QUALITY_BOOST`.
+fn chroma_table(idx: mozjpeg_rs::QuantTableIdx, quality: u8) -> [u16; mozjpeg_rs::DCTSIZE2] {
+    use mozjpeg_rs::quant::{get_chrominance_quant_table, quality_to_scale_factor};
+    let base = get_chrominance_quant_table(idx);
+    let luma_scale = quality_to_scale_factor(quality).max(1) as f64;
+    let boosted = quality.saturating_add(CHROMA_QUALITY_BOOST).min(100);
+    let chroma_scale = quality_to_scale_factor(boosted) as f64;
+    let ratio = chroma_scale / luma_scale;
+    std::array::from_fn(|i| ((base[i] as f64 * ratio).round() as u16).max(1))
 }
 
 static SRGB_TO_LINEAR_LUT: LazyLock<[f32; 256]> = LazyLock::new(|| {
@@ -1096,6 +1116,30 @@ mod tests {
         // Auto picks by crop-size proxy; allow a small tolerance against the best fixed mode.
         let best = sub.final_size.min(full.final_size) as f64;
         assert!(auto.final_size as f64 <= best * 1.05);
+    }
+
+    #[test]
+    fn chroma_table_matches_the_boosted_quality() {
+        use mozjpeg_rs::quant::{get_chrominance_quant_table, quality_to_scale_factor};
+        let idx = QuantTable::Klein.mozjpeg_index();
+        let base = get_chrominance_quant_table(idx);
+        for quality in [40u8, 60, 80, 90] {
+            let table = chroma_table(idx, quality);
+            let luma_scale = quality_to_scale_factor(quality) as f64;
+            let boosted = quality_to_scale_factor(quality + CHROMA_QUALITY_BOOST) as f64;
+            for i in 0..64 {
+                // After the encoder scales by `quality`, the table equals the base table
+                // scaled by the boosted quality (up to rounding).
+                let effective = table[i] as f64 * luma_scale / 100.0;
+                let wanted = base[i] as f64 * boosted / 100.0;
+                assert!((effective - wanted).abs() <= luma_scale / 100.0 + 0.5, "q={quality} i={i}");
+            }
+        }
+        // Near the top the boost is capped at quality 100, the finest table.
+        // The encoder scales a table entry `t` at quality 99 to max(1, (t * 2 + 50) / 100).
+        let scale_99 = quality_to_scale_factor(99);
+        let top = chroma_table(idx, 99);
+        assert!(top.iter().all(|&t| ((t as u32 * scale_99 + 50) / 100).max(1) == 1));
     }
 
     #[test]

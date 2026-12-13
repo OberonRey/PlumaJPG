@@ -67,6 +67,7 @@ En lugar de comprimir todas las imágenes con una calidad fija, busca para cada 
 - **Presets (`QualityPreset`)**: `MaxQuality` (≥ 82), `Balanced` (≥ 75, por defecto), `WebCompact` (≥ 68), `Custom(f64)` (acotado a `30..=95`).
 - **Opciones (`OptimizeOptions`)**: `min_quality` 40, `max_quality` 95, `max_dimension`, `preserve_metadata`, `progressive`, `chroma` (`Auto` / `Yuv420` / `Yuv444`), `encoder` (`Mozjpeg` por defecto / `Classic`), `quant_table` (`Klein` por defecto), `keep_original_if_larger`.
 - **Compresor y tablas**: medido en 12 fotos de cámara a igual calidad real, mozjpeg + tablas Klein deja archivos ~18 % más pequeños que `jpeg-encoder` con las tablas estándar. Se evaluó jpegli (libjxl v0.11.1): necesita 3–5 % más bytes que mozjpeg + Klein para la misma calidad SSIMULACRA2, por eso no se integró.
+- **Calidad del color (`CHROMA_QUALITY_BOOST`)**: con mozjpeg, la tabla de croma se escala como si la calidad fuera 5 puntos mayor que la del brillo (`chroma_table`). SSIMULACRA2 pesa mucho los errores de color: a igual calidad real, +5 deja el lote 1,6 % más liviano sin empeorar la peor zona (+3 y +7 ahorran algo menos; bajar la calidad del color ahorra ~1 % pero empeora la peor zona de 69,2 a ~66). Medido también y descartado: elegir tabla de cuantización por foto (≤1,5 % con búsquedas 2–5 veces más largas) y empezar la búsqueda desde la calidad de la foto anterior (más evaluaciones, porque las fotos de un lote terminan en calidades muy distintas). El trellis de mozjpeg es ~2,5 s de los ~4,7 s de la compresión final de una foto de 61 MP; sus modos rápidos no ahorran tiempo y desactivarlo cuesta un 13 % de tamaño.
 - **Búsqueda (`find_optimal_quality`)**: búsqueda binaria del `q` más bajo cuyo peor recorte cumple el objetivo. En croma `Auto` busca por separado con 4:2:0 y 4:4:4 (en paralelo) y elige la opción más liviana que cumple, comparando tamaños con una muestra de 8×8 teselas repartidas por toda la foto (no con los recortes de detalle, que favorecían 4:4:4).
 - **Teselas de evaluación (`select_eval_regions`)**: imágenes de hasta 1 MP (o con un lado ≤ 512) se evalúan completas. Las más grandes usan una grilla de 6×4 teselas de 512×512 (4×6 en fotos verticales) repartidas por toda la imagen y alineadas a la grilla de 16 px de JPEG. La búsqueda usa el percentil 20 de las teselas con el objetivo menos 1,5 (`TILE_TARGET_OFFSET`), y se informa la media de las teselas como calidad estimada. En 12 fotos de 61 MP: calidad real media ~75,5 para un objetivo de 75, ninguna foto bajo 74 y la peor zona en 69,2, con el mismo peso que el método anterior de 5 recortes (que dejaba la mitad de las fotos bajo 75 y la peor zona en 65,8). Las teselas de 512 px (y no de 256) se deben a que SSIMULACRA2 es multiescala.
 - **Búsqueda en dos etapas**: primero una búsqueda completa con 6 de las 24 teselas, después las 24 confirman en una ventana de ±4 alrededor (y se amplía si la respuesta queda en el borde). `metric.rs` calcula una sola vez la parte de SSIMULACRA2 que depende de la tesela original (resultado idéntico al crate). Lote de 12 fotos de 61 MP: de 84 s a ~36 s, con resultados idénticos byte a byte.
@@ -103,12 +104,12 @@ En lugar de comprimir todas las imágenes con una calidad fija, busca para cada 
 
 ## 4. Estado verificado
 
-- **Tests (`cargo test --release`)**: 20 pasando, 0 fallos (2026-12-12).
+- **Tests (`cargo test --release`)**: 21 pasando, 0 fallos (2026-12-12).
   - `batch`: rutas de salida, colisiones y resultados previos, `Overwrite` seguro, modo carpeta, límite de memoria, `run_batch` completo.
   - `metadata`: orientación EXIF little/big endian.
-  - `optimizer`: compresión, original conservado + sin pérdida, ambos compresores, redimensionado, recortes alineados, croma Auto, transparencia, perfil ICC de PNG.
+  - `optimizer`: compresión, original conservado + sin pérdida, ambos compresores, redimensionado, recortes alineados, croma Auto, tabla de croma reforzada, transparencia, perfil ICC de PNG.
 - **Binario**: `target\release\plumajpg.exe` (~9,3 MB).
-- **Rendimiento** (Ryzen 5 3600, 12 fotos de 61 MP): ~36 s el lote completo con mozjpeg y 24 teselas (~7,7 s una sola foto); 417,7 MB → 77,8 MB con calidad real media 75,5.
+- **Rendimiento** (Ryzen 5 3600, 12 fotos de 61 MP): ~38–40 s el lote completo con mozjpeg y 24 teselas (~7,9 s una sola foto); 417,7 MB → 76,3 MB con calidad real media 75,4 y peor zona 69,2.
 
 ---
 
