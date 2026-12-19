@@ -19,7 +19,7 @@ def main() -> None:
     meta = json.loads(
         subprocess.check_output(
             ["cargo", "metadata", "--format-version", "1", "--filter-platform", target],
-            text=True,
+            encoding="utf-8",
         )
     )
     packages = {p["id"]: p for p in meta["packages"]}
