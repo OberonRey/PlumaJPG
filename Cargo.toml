@@ -1,6 +1,6 @@
 [package]
 name = "plumajpg"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Optimizador perceptual de JPEG en Rust: fotos mucho más livianas con la misma calidad visual"
 license = "MIT"
@@ -32,6 +32,9 @@ rfd = "0.18"
 ssimulacra2 = "0.5"
 thiserror = "2.0"
 walkdir = "2.5"
+
+[build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = 3

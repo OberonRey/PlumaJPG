@@ -1,0 +1,208 @@
+# Builds PlumaJPG for Windows, macOS and Linux when a version tag (v1.2.3) is pushed, and
+# attaches the packages to a draft GitHub release for that tag. It can also be started by
+# hand from the Actions tab to check that everything still builds (no release is touched).
+#
+# Windows signing with SignPath runs only when the repository has the secret
+# SIGNPATH_API_TOKEN and the variables SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG and
+# SIGNPATH_SIGNING_POLICY_SLUG (Settings → Secrets and variables → Actions).
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      SIGNPATH_ENABLED: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Tests
+        run: cargo test --release
+
+      - name: Build (main, with FMA)
+        run: cargo build --release
+
+      - name: Build (compatible, without FMA)
+        shell: bash
+        env:
+          RUSTFLAGS: ""
+          CARGO_TARGET_DIR: target-compatible
+        run: cargo build --release
+
+      - name: Stage files
+        shell: bash
+        run: |
+          mkdir -p stage
+          cp target/release/plumajpg.exe stage/
+          cp target-compatible/release/plumajpg.exe stage/plumajpg-compatible.exe
+          python scripts/third_party_licenses.py x86_64-pc-windows-msvc stage/THIRD_PARTY_LICENSES.txt
+
+      - name: Upload unsigned executables
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned
+          path: |
+            stage/plumajpg.exe
+            stage/plumajpg-compatible.exe
+
+      - name: Sign with SignPath
+        if: env.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: stage
+
+      - name: Package zip and installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $name = "plumajpg-$version-windows-x64"
+          New-Item -ItemType Directory -Force dist, $name | Out-Null
+          Copy-Item stage\plumajpg.exe, stage\plumajpg-compatible.exe, stage\THIRD_PARTY_LICENSES.txt, README.md, LICENSE $name
+          Compress-Archive -Path $name -DestinationPath "dist\$name.zip"
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup --no-progress -y }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc /Q "/DAppVersion=$version" "/DSourceDir=$PWD\stage" "/DOutputDir=$PWD\dist" installer\plumajpg.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: System libraries for the window and file dialogs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+
+      - name: Tests
+        run: cargo test --release
+
+      - name: Build (main and compatible)
+        run: |
+          cargo build --release
+          RUSTFLAGS="" CARGO_TARGET_DIR=target-compatible cargo build --release
+
+      - name: Package
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          name="plumajpg-$version-linux-x64"
+          mkdir -p dist "$name"
+          cp target/release/plumajpg "$name/"
+          cp target-compatible/release/plumajpg "$name/plumajpg-compatible"
+          cp README.md LICENSE "$name/"
+          python3 scripts/third_party_licenses.py x86_64-unknown-linux-gnu "$name/THIRD_PARTY_LICENSES.txt"
+          tar -czf "dist/$name.tar.gz" "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Tests
+        run: cargo test --release
+
+      - name: Build (Apple silicon and Intel)
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+
+      - name: Package PlumaJPG.app
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          name="plumajpg-$version-macos"
+          app="$name/PlumaJPG.app"
+          mkdir -p dist "$app/Contents/MacOS" "$app/Contents/Resources"
+          lipo -create -output "$app/Contents/MacOS/plumajpg" \
+            target/aarch64-apple-darwin/release/plumajpg \
+            target/x86_64-apple-darwin/release/plumajpg
+          iconset=icon.iconset
+          mkdir -p "$iconset"
+          for size in 16 32 128 256; do
+            sips -z $size $size assets/icon.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
+          done
+          iconutil -c icns "$iconset" -o "$app/Contents/Resources/PlumaJPG.icns"
+          cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>PlumaJPG</string>
+            <key>CFBundleDisplayName</key><string>PlumaJPG</string>
+            <key>CFBundleIdentifier</key><string>io.github.oberonrey.plumajpg</string>
+            <key>CFBundleVersion</key><string>$version</string>
+            <key>CFBundleShortVersionString</key><string>$version</string>
+            <key>CFBundleExecutable</key><string>plumajpg</string>
+            <key>CFBundleIconFile</key><string>PlumaJPG</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          cp README.md LICENSE "$name/"
+          python3 scripts/third_party_licenses.py aarch64-apple-darwin "$name/THIRD_PARTY_LICENSES.txt"
+          ditto -c -k --keepParent "$name" "dist/$name.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: "{windows,linux,macos}"
+          merge-multiple: true
+
+      - name: Attach packages to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "PlumaJPG ${TAG#v}" --notes "Borrador: falta escribir las notas."
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber *

@@ -31,7 +31,12 @@ fn to_linear(img: &RgbImage, x0: usize, y0: usize, w: usize, h: usize) -> Linear
 
 fn decode(path: &Path) -> (usize, RgbImage) {
     let raw = std::fs::read(path).unwrap();
-    let img = image::load_from_memory_with_format(&raw, ImageFormat::Jpeg).unwrap().into_rgb8();
+    let img = match image::guess_format(&raw) {
+        Ok(format) => image::load_from_memory_with_format(&raw, format),
+        Err(_) => image::load_from_memory_with_format(&raw, ImageFormat::Jpeg),
+    }
+    .unwrap()
+    .into_rgb8();
     (raw.len(), img)
 }
 
@@ -44,7 +49,13 @@ fn main() {
     let mut files: Vec<PathBuf> = std::fs::read_dir(&originals)
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg")))
+        .filter(|p| {
+            p.extension().is_some_and(|e| {
+                ["jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp"]
+                    .iter()
+                    .any(|x| e.eq_ignore_ascii_case(x))
+            })
+        })
         .collect();
     files.sort();
 

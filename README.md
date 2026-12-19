@@ -11,7 +11,7 @@ Optimizador perceptual de imágenes JPEG escrito en Rust: reduce mucho el peso d
 ### Qué hace
 - **Búsqueda perceptual (`SSIMULACRA2`)**: en lugar de aplicar una calidad fija a todas las fotos, busca para cada una la calidad mínima (`q`) que mantiene la fidelidad visual por encima del umbral del preset elegido.
 - **Compresor mozjpeg (`mozjpeg-rs`)**: cuantización trellis, *deringing* y tablas de cuantización perceptuales (Klein), con el color 5 puntos de calidad por encima del brillo, y salida JPEG progresiva estándar compatible con cualquier visor. En 12 fotos de cámara deja archivos ~18 % más pequeños que un compresor JPEG estándar con la misma calidad real (medida en toda la imagen). Con `--fast` (o "Velocidad: Más rápido" en *Más opciones*) usa `jpeg-encoder`: unas 2 veces más veloz en lote, archivos ~12 % más grandes.
-- **Evaluación de toda la foto**: mide la calidad en 24 teselas de 512 px repartidas por toda la imagen, así ninguna zona queda sin revisar y la calidad sale pareja entre fotos. Compara el croma 4:2:0 contra 4:4:4 con una muestra de toda la foto.
+- **Evaluación de toda la foto**: mide la calidad en 24 teselas de 512 px repartidas por toda la imagen, así ninguna zona queda sin revisar y la calidad sale pareja entre fotos; además, ninguna tesela puede quedar más de 6 puntos bajo el objetivo. Compara el croma 4:2:0 contra 4:4:4 con una muestra de toda la foto y descarta pronto la opción que claramente pesa más. Probado con fotos de cámara, celular y web, capturas de juegos y fotogramas de anime: la calidad real queda a ±1,5 puntos del objetivo en todos los tipos.
 - **Optimización sin pérdida (`tzim`)**: si recomprimir no compensa, reescribe la codificación interna del JPEG original (tablas Huffman óptimas) sin tocar un solo píxel, y lo verifica con un segundo decodificador antes de usarlo.
 - **Preservación de metadatos (`img-parts`)**: conserva `EXIF`, perfil de color `ICC` y `XMP` (o aplica la orientación EXIF a los píxeles si eliges `--strip-metadata`).
 - **Redimensionado opcional**: reduce imágenes que superen un lado largo máximo con filtro `Lanczos3`.
@@ -22,7 +22,13 @@ Optimizador perceptual de imágenes JPEG escrito en Rust: reduce mucho el peso d
 `JPG/JPEG`, `PNG`, `WebP`, `TIFF`, `BMP` (salida siempre en `.jpg`).
 
 ### Descarga
-Descarga `plumajpg.exe` (Windows x64) desde la página de [Releases](https://github.com/OberonRey/PlumaJPG/releases). Requiere un procesador con la instrucción FMA (Intel 2013+ / AMD 2012+).
+En la página de [Releases](https://github.com/OberonRey/PlumaJPG/releases):
+
+- **Windows**: `plumajpg-X.Y.Z-setup.exe` (instalador, con acceso directo en el menú Inicio y opción de escritorio; no pide permisos de administrador) o `plumajpg-X.Y.Z-windows-x64.zip` (sin instalar).
+- **macOS** (Apple silicon e Intel, macOS 11+): `plumajpg-X.Y.Z-macos.zip` con `PlumaJPG.app`. No está firmada por Apple: la primera vez, abre la app con clic derecho → *Abrir*.
+- **Linux** (x86-64): `plumajpg-X.Y.Z-linux-x64.tar.gz`.
+
+Cada paquete trae dos ejecutables: `plumajpg` usa la instrucción FMA (procesadores Intel 2013+ / AMD 2012+) y `plumajpg-compatible` funciona en cualquier procesador, unas 2 veces más lento. Si el procesador no tiene FMA, `plumajpg` abre solo la versión compatible.
 
 ### Uso
 
@@ -46,7 +52,9 @@ cargo test --release
 cargo build --release
 ```
 
-Se compila con la instrucción FMA del procesador (`.cargo/config.toml`), que hace la métrica SSIMULACRA2 unas 45 veces más rápida.
+Se compila con la instrucción FMA del procesador (`.cargo/config.toml`), que hace la métrica SSIMULACRA2 bastante más rápida. Para la versión compatible con procesadores sin FMA, compila con `RUSTFLAGS` vacío (por ejemplo `$env:RUSTFLAGS=""; cargo build --release`).
+
+Al publicar una etiqueta `vX.Y.Z`, GitHub Actions (`.github/workflows/release.yml`) compila para Windows, macOS y Linux, arma el instalador con Inno Setup (`installer/plumajpg.iss`) y adjunta todo a un borrador de release. La firma de código con SignPath se activa al configurar sus credenciales (ver `docs/FIRMA_SIGNPATH.md`).
 
 Para comparar configuraciones del compresor sobre una carpeta de fotos (mide la calidad de toda la imagen, no solo de los recortes):
 
@@ -65,8 +73,8 @@ Perceptual JPEG optimizer written in Rust: it shrinks your photos a lot while ke
 
 ### What it does
 - **Perceptual search (`SSIMULACRA2`)**: instead of using one fixed quality for every photo, it finds, for each photo, the lowest JPEG quality (`q`) that keeps visual fidelity above the chosen preset's threshold.
-- **mozjpeg encoder (`mozjpeg-rs`)**: trellis quantization, deringing and perceptual quantization tables (Klein) with color kept 5 quality points above brightness, producing standard progressive JPEGs that open in any viewer. On 12 camera photos it produces files ~18% smaller than a standard JPEG encoder at the same real quality (measured over the whole image). With `--fast` (or "Compresor: Rápido" in the app) it uses `jpeg-encoder`: about 2x faster for batches, files ~12% larger.
-- **Whole-photo evaluation**: quality is measured on 24 tiles of 512 px spread over the entire image, so no area goes unchecked and quality stays even across photos. 4:2:0 vs 4:4:4 chroma is compared on a sample of the whole photo.
+- **mozjpeg encoder (`mozjpeg-rs`)**: trellis quantization, deringing and perceptual quantization tables (Klein) with color kept 5 quality points above brightness, producing standard progressive JPEGs that open in any viewer. On 12 camera photos it produces files ~18% smaller than a standard JPEG encoder at the same real quality (measured over the whole image). With `--fast` (or "Velocidad: Más rápido" under *Más opciones*) it uses `jpeg-encoder`: about 2x faster for batches, files ~12% larger.
+- **Whole-photo evaluation**: quality is measured on 24 tiles of 512 px spread over the entire image, so no area goes unchecked and quality stays even across photos; no tile may fall more than 6 points below the target. 4:2:0 vs 4:4:4 chroma is compared on a sample of the whole photo, and the option that is clearly larger is dropped early. Tested on camera, phone and web photos, game captures and anime frames: real quality lands within ±1.5 points of the target for every kind.
 - **Lossless optimization (`tzim`)**: when recompressing doesn't pay off, it rewrites the original JPEG's entropy coding (optimal Huffman tables) without changing a single pixel, and verifies the result with a second decoder before using it.
 - **Metadata preservation (`img-parts`)**: keeps `EXIF`, `ICC` color profile and `XMP` (or applies the EXIF orientation to the pixels when you choose `--strip-metadata`).
 - **Optional resizing**: downsizes images whose long side exceeds a maximum, with a `Lanczos3` filter.
@@ -77,7 +85,13 @@ Perceptual JPEG optimizer written in Rust: it shrinks your photos a lot while ke
 `JPG/JPEG`, `PNG`, `WebP`, `TIFF`, `BMP` (output is always `.jpg`).
 
 ### Download
-Get `plumajpg.exe` (Windows x64) from the [Releases](https://github.com/OberonRey/PlumaJPG/releases) page. Requires a CPU with the FMA instruction (Intel 2013+ / AMD 2012+).
+From the [Releases](https://github.com/OberonRey/PlumaJPG/releases) page:
+
+- **Windows**: `plumajpg-X.Y.Z-setup.exe` (installer with a Start menu shortcut and an optional desktop one; no administrator rights needed) or `plumajpg-X.Y.Z-windows-x64.zip` (no install).
+- **macOS** (Apple silicon and Intel, macOS 11+): `plumajpg-X.Y.Z-macos.zip` with `PlumaJPG.app`. It isn't signed by Apple: the first time, open it with right-click → *Open*.
+- **Linux** (x86-64): `plumajpg-X.Y.Z-linux-x64.tar.gz`.
+
+Each package has two executables: `plumajpg` uses the FMA instruction (Intel 2013+ / AMD 2012+ CPUs) and `plumajpg-compatible` runs on any CPU, about 2x slower. On a CPU without FMA, `plumajpg` starts the compatible build by itself.
 
 ### Usage
 
@@ -101,7 +115,9 @@ cargo test --release
 cargo build --release
 ```
 
-The build enables the CPU's FMA instruction (`.cargo/config.toml`), which makes the SSIMULACRA2 metric about 45x faster.
+The build enables the CPU's FMA instruction (`.cargo/config.toml`), which makes the SSIMULACRA2 metric much faster. For the build that runs on CPUs without FMA, compile with an empty `RUSTFLAGS` (for example `$env:RUSTFLAGS=""; cargo build --release`).
+
+Pushing a `vX.Y.Z` tag makes GitHub Actions (`.github/workflows/release.yml`) build for Windows, macOS and Linux, make the installer with Inno Setup (`installer/plumajpg.iss`) and attach everything to a draft release. Code signing with SignPath turns on once its credentials are set (see `docs/FIRMA_SIGNPATH.md`, in Spanish).
 
 To compare encoder settings on a folder of photos (scores the whole image, not just the crops):
 

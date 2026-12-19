@@ -529,35 +529,60 @@ fn find_optimal_quality(
     let two_stage = coarse.len() < all.len();
 
     // Coarse estimate, then confirmation with every tile around it.
-    let search = |sampling| -> Result<QualityChoice, OptimizeError> {
-        let estimate = search_quality(&coarse, min_q, max_q, target_score, codec_for(sampling))?;
+    let refine = |estimate: QualityChoice, sampling| -> Result<QualityChoice, OptimizeError> {
         if two_stage {
             refine_quality(&all, estimate, min_q, max_q, target_score, codec_for(sampling))
         } else {
             Ok(estimate)
         }
     };
+    let coarse_search =
+        |sampling| search_quality(&coarse, min_q, max_q, target_score, codec_for(sampling));
 
     match chroma {
-        ChromaMode::Yuv420 => search(SamplingFactor::F_2_2),
-        ChromaMode::Yuv444 => search(SamplingFactor::F_1_1),
+        ChromaMode::Yuv420 => refine(coarse_search(SamplingFactor::F_2_2)?, SamplingFactor::F_2_2),
+        ChromaMode::Yuv444 => refine(coarse_search(SamplingFactor::F_1_1)?, SamplingFactor::F_1_1),
         ChromaMode::Auto => {
             let (sub, full) = rayon::join(
-                || search(SamplingFactor::F_2_2),
-                || search(SamplingFactor::F_1_1),
+                || coarse_search(SamplingFactor::F_2_2),
+                || coarse_search(SamplingFactor::F_1_1),
+            );
+            let (sub, full) = (sub?, full?);
+            let sample = size_sample(source_rgb, width, height);
+            let sizes = |sub: &QualityChoice, full: &QualityChoice| -> Result<(usize, usize), OptimizeError> {
+                Ok(match &sample {
+                    Some(sample) => (
+                        sample.encoded_len(sub.quality, codec_for(sub.sampling))?,
+                        sample.encoded_len(full.quality, codec_for(full.sampling))?,
+                    ),
+                    None => (sub.crop_bytes, full.crop_bytes),
+                })
+            };
+
+            // When the coarse estimates already show one subsampling clearly smaller, only that
+            // one is confirmed with every tile. Across the test photos the coarse size ratio
+            // moved at most ~6 % after refining, well inside this margin.
+            if two_stage && sub.met_target && full.met_target {
+                let (sub_bytes, full_bytes) = sizes(&sub, &full)?;
+                let ratio = full_bytes as f64 / sub_bytes.max(1) as f64;
+                if ratio >= CHROMA_PRUNE_RATIO {
+                    return refine(sub, SamplingFactor::F_2_2);
+                }
+                if ratio <= 1.0 / CHROMA_PRUNE_RATIO {
+                    return refine(full, SamplingFactor::F_1_1);
+                }
+            }
+
+            let (sub, full) = rayon::join(
+                || refine(sub, SamplingFactor::F_2_2),
+                || refine(full, SamplingFactor::F_1_1),
             );
             let (sub, full) = (sub?, full?);
             Ok(match (sub.met_target, full.met_target) {
                 (true, true) => {
                     // The evaluation tiles weigh detailed areas heavily, where 4:4:4 costs
                     // relatively little; compare sizes on a sample of the whole frame instead.
-                    let (sub_bytes, full_bytes) = match size_sample(source_rgb, width, height) {
-                        Some(sample) => (
-                            sample.encoded_len(sub.quality, codec_for(sub.sampling))?,
-                            sample.encoded_len(full.quality, codec_for(full.sampling))?,
-                        ),
-                        None => (sub.crop_bytes, full.crop_bytes),
-                    };
+                    let (sub_bytes, full_bytes) = sizes(&sub, &full)?;
                     if full_bytes < sub_bytes { full } else { sub }
                 }
                 (true, false) => sub,
@@ -573,6 +598,9 @@ fn find_optimal_quality(
         }
     }
 }
+
+/// Auto chroma skips confirming a subsampling whose coarse estimate is this much larger.
+const CHROMA_PRUNE_RATIO: f64 = 1.15;
 
 /// Number of tiles used for the first, approximate search.
 const COARSE_TILES: usize = 6;
@@ -706,7 +734,9 @@ fn evaluate_candidate(
     scores.sort_by(f64::total_cmp);
     // The 20th percentile ignores one or two outlier tiles (the plain minimum made every
     // photo pay for its single hardest tile) while still guarding the weaker areas.
-    let pooled = scores[scores.len() / 5];
+    // The weakest tile may sit at most WORST_TILE_MARGIN below the target, so a photo with
+    // one large delicate area (smooth, grainy bokeh) isn't left with a visibly worse zone.
+    let pooled = scores[scores.len() / 5].min(scores[0] + WORST_TILE_MARGIN);
     let mean = scores.iter().sum::<f64>() / scores.len() as f64;
     let total_bytes = results.iter().map(|r| r.1).sum();
     Ok((pooled, mean, total_bytes))
@@ -766,6 +796,12 @@ const GRID_SHORT: usize = 4;
 /// target of 75, every photo lands at 74 or above, and sizes match the previous 5-crop
 /// evaluation (which left half of the photos below 75 and its worst area at 65.8).
 const TILE_TARGET_OFFSET: f64 = 1.5;
+
+/// How far below the target the single weakest tile may fall. Measured on 12 camera photos
+/// and 37 mixed images (game captures, anime frames, phone and web photos) at "Uso general":
+/// the camera photos don't change at all; the mixed set grows 9 % (20.8 → 22.7 MB) and its
+/// worst area improves from 61.6 to 67.2 (a 64 MP sunset with large blurred, grainy areas).
+const WORST_TILE_MARGIN: f64 = 6.0;
 
 fn is_full_frame_eval(width: usize, height: usize) -> bool {
     width * height <= FULL_FRAME_PIXEL_LIMIT || width <= CROP_SIZE || height <= CROP_SIZE

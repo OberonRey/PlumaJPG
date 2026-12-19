@@ -35,7 +35,39 @@
 //! OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 //! OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-use ssimulacra2::{Blur, LinearRgb, Xyb};
+use ssimulacra2::{LinearRgb, Xyb};
+
+mod blur;
+use blur::Blur;
+
+/// `a * b + c`: a fused multiply-add when the CPU has it (x86 FMA builds and every ARM64 CPU;
+/// bit-identical to the crate),
+/// a plain multiply and add otherwise, avoiding the slow software `mul_add`.
+pub(crate) trait FastMulAdd {
+    fn fast_mul_add(self, a: Self, b: Self) -> Self;
+}
+
+impl FastMulAdd for f32 {
+    #[inline(always)]
+    fn fast_mul_add(self, a: f32, b: f32) -> f32 {
+        if cfg!(any(target_feature = "fma", target_arch = "aarch64")) {
+            self.mul_add(a, b)
+        } else {
+            self * a + b
+        }
+    }
+}
+
+impl FastMulAdd for f64 {
+    #[inline(always)]
+    fn fast_mul_add(self, a: f64, b: f64) -> f64 {
+        if cfg!(any(target_feature = "fma", target_arch = "aarch64")) {
+            self.mul_add(a, b)
+        } else {
+            self * a + b
+        }
+    }
+}
 
 /// Same number of scales as the crate (`NUM_SCALES`).
 const NUM_SCALES: usize = 6;
@@ -174,7 +206,7 @@ impl ReferenceTile {
 fn make_positive_xyb(xyb: &mut Xyb) {
     for pix in xyb.data_mut().iter_mut() {
         pix[2] = (pix[2] - pix[1]) + 0.55;
-        pix[0] = (pix[0]).mul_add(14.0, 0.42);
+        pix[0] = (pix[0]).fast_mul_add(14.0, 0.42);
         pix[1] += 0.01;
     }
 }
@@ -280,8 +312,8 @@ fn ssim_map(
                 // perceptually uniform) or chroma (where weighing green more than red
                 // or blue more than yellow does not make any sense at all). So it is
                 // better to simply drop this denominator.
-                let num_m = mu_diff.mul_add(-mu_diff, 1.0f32);
-                let num_s = 2f32.mul_add(row_s12[x] - mu12, C2);
+                let num_m = mu_diff.fast_mul_add(-mu_diff, 1.0f32);
+                let num_s = 2f32.fast_mul_add(row_s12[x] - mu12, C2);
                 let denom_s = (row_s11[x] - mu11) + (row_s22[x] - mu22) + C2;
                 // Use 1 - SSIM' so it becomes an error score instead of a quality
                 // index. This makes it make sense to compute an L_4 norm.
@@ -504,26 +536,26 @@ impl Msssim {
         for c in 0..3 {
             for scale in &self.scales {
                 for n in 0..2 {
-                    ssim = WEIGHT[i].mul_add(scale.avg_ssim[c * 2 + n].abs(), ssim);
+                    ssim = WEIGHT[i].fast_mul_add(scale.avg_ssim[c * 2 + n].abs(), ssim);
                     i += 1;
-                    ssim = WEIGHT[i].mul_add(scale.avg_edgediff[c * 4 + n].abs(), ssim);
+                    ssim = WEIGHT[i].fast_mul_add(scale.avg_edgediff[c * 4 + n].abs(), ssim);
                     i += 1;
-                    ssim = WEIGHT[i].mul_add(scale.avg_edgediff[c * 4 + n + 2].abs(), ssim);
+                    ssim = WEIGHT[i].fast_mul_add(scale.avg_edgediff[c * 4 + n + 2].abs(), ssim);
                     i += 1;
                 }
             }
         }
 
         ssim *= 0.956_238_261_683_484_4_f64;
-        ssim = (6.248_496_625_763_138e-5 * ssim * ssim).mul_add(
+        ssim = (6.248_496_625_763_138e-5 * ssim * ssim).fast_mul_add(
             ssim,
-            2.326_765_642_916_932f64.mul_add(ssim, -0.020_884_521_182_843_837 * ssim * ssim),
+            2.326_765_642_916_932f64.fast_mul_add(ssim, -0.020_884_521_182_843_837 * ssim * ssim),
         );
 
         if ssim > 0.0f64 {
             ssim = ssim
                 .powf(0.627_633_646_783_138_7)
-                .mul_add(-10.0f64, 100.0f64);
+                .fast_mul_add(-10.0f64, 100.0f64);
         } else {
             ssim = 100.0f64;
         }
@@ -548,6 +580,16 @@ mod tests {
         LinearRgb::new(data, w, h).unwrap()
     }
 
+    /// Bit-identical where `fast_mul_add` is a real FMA, like the crate's `mul_add`; the build
+    /// for CPUs without FMA rounds differently, so there the scores only need to agree closely.
+    fn assert_same(got: f64, expected: f64, what: &str) {
+        if cfg!(any(target_feature = "fma", target_arch = "aarch64")) {
+            assert_eq!(got, expected, "{what}");
+        } else {
+            assert!((got - expected).abs() < 0.01 + 1e-4 * expected.abs(), "{what}: {got} vs {expected}");
+        }
+    }
+
     #[test]
     fn matches_the_crate_exactly() {
         for &(w, h) in &[(512usize, 512usize), (300, 200), (65, 33), (8, 8)] {
@@ -556,9 +598,13 @@ mod tests {
             for seed in [2u32, 3] {
                 let distorted = pattern(w, h, seed);
                 let expected = compute_frame_ssimulacra2(reference.clone(), distorted.clone()).unwrap();
-                assert_eq!(tile.score(distorted), expected, "{w}x{h} seed {seed}");
+                assert_same(tile.score(distorted), expected, &format!("{w}x{h} seed {seed}"));
             }
-            assert_eq!(tile.score(reference.clone()), compute_frame_ssimulacra2(reference.clone(), reference).unwrap());
+            assert_same(
+                tile.score(reference.clone()),
+                compute_frame_ssimulacra2(reference.clone(), reference).unwrap(),
+                "self",
+            );
         }
     }
 }

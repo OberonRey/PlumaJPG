@@ -9,7 +9,7 @@ use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Pos2, RichText, S
 
 use crate::batch::{
     BatchSummary, FileReport, FileStatus, OutputMode, collect_input_files, format_bytes,
-    prepare_jobs, run_batch,
+    prepare_jobs, run_batch, short_reason,
 };
 use crate::optimizer::{ChromaMode, EncoderBackend, OptimizeOptions, QualityPreset};
 
@@ -170,7 +170,8 @@ pub fn run_gui(initial_paths: Vec<PathBuf>) -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1040.0, 740.0])
             .with_min_inner_size([820.0, 580.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(app_icon()),
         ..Default::default()
     };
 
@@ -192,6 +193,23 @@ pub fn run_gui(initial_paths: Vec<PathBuf>) -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// The feather icon shown in the title bar and the taskbar.
+fn app_icon() -> egui::IconData {
+    let png = include_bytes!("../assets/icon.png");
+    match image::load_from_memory(png) {
+        Ok(img) => {
+            let rgba = img.into_rgba8();
+            let (width, height) = rgba.dimensions();
+            egui::IconData {
+                rgba: rgba.into_raw(),
+                width,
+                height,
+            }
+        }
+        Err(_) => egui::IconData::default(),
+    }
 }
 
 struct PlumaJpgApp {
@@ -667,7 +685,14 @@ impl PlumaJpgApp {
                 .unwrap_or_else(|| PathBuf::from(".")),
         };
 
-        let _ = Command::new("explorer").arg(target).spawn();
+        let opener = if cfg!(target_os = "windows") {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let _ = Command::new(opener).arg(target).spawn();
     }
 
     fn draw_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: Palette) {
@@ -1227,6 +1252,48 @@ impl PlumaJpgApp {
                     });
                 });
             });
+
+        // Failures get their own line with the most common reason, so a full disk or a
+        // read-only folder is obvious without reading the table.
+        if summary.failed_count > 0 {
+            let mut reasons: Vec<(&str, usize)> = Vec::new();
+            for report in &self.reports {
+                if let FileStatus::Failed(msg) = &report.status {
+                    let short = short_reason(msg);
+                    match reasons.iter_mut().find(|(r, _)| *r == short) {
+                        Some((_, n)) => *n += 1,
+                        None => reasons.push((short, 1)),
+                    }
+                }
+            }
+            reasons.sort_by(|a, b| b.1.cmp(&a.1));
+            let lead = if summary.failed_count == 1 {
+                "1 foto no se pudo procesar".to_string()
+            } else {
+                format!("{} fotos no se pudieron procesar", summary.failed_count)
+            };
+            let detail = reasons.first().map(|(r, _)| *r).unwrap_or("");
+            ui.add_space(4.0);
+            egui::Frame::NONE
+                .fill(p.error.gamma_multiply(0.12))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(14, 8))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        RichText::new(format!("{lead}. {detail}"))
+                            .size(13.0)
+                            .color(p.error),
+                    );
+                    if reasons.len() > 1 {
+                        ui.label(
+                            RichText::new("Pasa el mouse sobre cada error de la tabla para ver el motivo.")
+                                .size(11.5)
+                                .color(p.text_muted),
+                        );
+                    }
+                });
+        }
     }
 
     fn draw_overwrite_modal(&mut self, ctx: &egui::Context, p: Palette) {
@@ -1466,7 +1533,7 @@ fn draw_result_cell(ui: &mut egui::Ui, report: &FileReport, col: usize, p: Palet
                 }
                 FileStatus::Optimized { .. } | FileStatus::Lossless => ("Optimizada", p.text_muted),
                 FileStatus::KeptOriginal => ("Ya estaba óptima", p.text_muted),
-                FileStatus::Failed(_) => ("No se pudo procesar", p.error),
+                FileStatus::Failed(msg) => (short_reason(msg), p.error),
             };
             text(ui, RichText::new(label).size(12.5).color(color))
                 .on_hover_text(technical_details(report));

@@ -592,7 +592,7 @@ fn process_one(job: &Job, options: &OptimizeOptions, output_mode: &OutputMode) -
                 // Smaller file with identical pixels: written like any optimized result
                 // (including over the original in Overwrite mode).
                 if let Err(err) = write_bytes_safely(&out_path, &res.bytes) {
-                    return failed_report(input_path, res.original_size, err.to_string());
+                    return failed_report(input_path, res.original_size, write_error_message(&err));
                 }
                 FileReport {
                     input_path: input_path.to_path_buf(),
@@ -607,7 +607,11 @@ fn process_one(job: &Job, options: &OptimizeOptions, output_mode: &OutputMode) -
                 // If writing to a separate destination, still copy the untouched original there.
                 if *output_mode != OutputMode::Overwrite && out_path != input_path {
                     if let Err(err) = write_bytes_safely(&out_path, &res.bytes) {
-                        return failed_report(input_path, res.original_size, err.to_string());
+                        return failed_report(
+                            input_path,
+                            res.original_size,
+                            write_error_message(&err),
+                        );
                     }
                 }
                 FileReport {
@@ -620,7 +624,7 @@ fn process_one(job: &Job, options: &OptimizeOptions, output_mode: &OutputMode) -
                     status: FileStatus::KeptOriginal,
                 }
             } else if let Err(err) = write_bytes_safely(&out_path, &res.bytes) {
-                failed_report(input_path, res.original_size, err.to_string())
+                failed_report(input_path, res.original_size, write_error_message(&err))
             } else {
                 FileReport {
                     input_path: input_path.to_path_buf(),
@@ -677,8 +681,81 @@ fn failed_report(input_path: &Path, original_size: usize, message: String) -> Fi
     }
 }
 
+/// Plain-language reasons. Each message starts with a short sentence (shown in the results
+/// table) followed by what to do and the technical detail (shown on hover and in the CLI).
 fn error_message(err: &OptimizeError) -> String {
-    err.to_string()
+    let reason = match err {
+        OptimizeError::Io(io) => return read_error_message(io),
+        OptimizeError::Decode(image::ImageError::Unsupported(_)) => {
+            "Formato no compatible. PlumaJPG abre JPG, PNG, WebP, TIFF y BMP."
+        }
+        OptimizeError::Decode(image::ImageError::Limits(_)) => {
+            "La foto es demasiado grande para la memoria disponible. Cierra otros programas o usa \"Reducir tamaño\"."
+        }
+        OptimizeError::Decode(_) => {
+            "El archivo está dañado o no es una imagen válida. Prueba abrirlo en otro programa."
+        }
+        OptimizeError::DimensionsTooLarge(..) => {
+            "La foto mide más de 65.535 píxeles por lado, el máximo de JPEG. Usa \"Reducir tamaño\"."
+        }
+        _ => "Error interno al comprimir la foto. El original no se modificó.",
+    };
+    format!("{reason} (Detalle: {err})")
+}
+
+fn read_error_message(err: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    let reason = match err.kind() {
+        ErrorKind::NotFound => "La foto ya no está en su carpeta. Puede que se haya movido o borrado.",
+        ErrorKind::PermissionDenied => "Sin permiso para leer la foto. Revisa los permisos del archivo.",
+        _ if is_sharing_violation(err) => {
+            "Otro programa está usando la foto. Ciérralo y vuelve a intentarlo."
+        }
+        _ => "No se pudo leer la foto. Revisa que el disco o la unidad sigan conectados.",
+    };
+    format!("{reason} (Detalle: {err})")
+}
+
+fn write_error_message(err: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    let reason = match err.kind() {
+        _ if is_disk_full(err) => {
+            "No hay espacio suficiente en el disco. Libera espacio o guarda en otra unidad."
+        }
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+            "Sin permiso para guardar en esa carpeta. Elige otra carpeta en \"Más opciones\"."
+        }
+        _ if is_sharing_violation(err) => {
+            "Otro programa está usando el archivo de destino. Ciérralo y vuelve a intentarlo."
+        }
+        ErrorKind::NotFound => {
+            "La carpeta de destino no existe o se desconectó. Revisa la unidad o elige otra carpeta."
+        }
+        _ => "No se pudo guardar la foto optimizada. El original no se modificó.",
+    };
+    format!("{reason} (Detalle: {err})")
+}
+
+fn is_disk_full(err: &std::io::Error) -> bool {
+    // ERROR_HANDLE_DISK_FULL (39) and ERROR_DISK_FULL (112) on Windows, ENOSPC (28) on Unix.
+    err.kind() == std::io::ErrorKind::StorageFull
+        || matches!(err.raw_os_error(), Some(39 | 112) if cfg!(windows))
+        || matches!(err.raw_os_error(), Some(28) if cfg!(unix))
+}
+
+fn is_sharing_violation(err: &std::io::Error) -> bool {
+    // ERROR_SHARING_VIOLATION (32) / ERROR_LOCK_VIOLATION (33) on Windows.
+    cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33))
+}
+
+/// The short sentence at the start of a failure message (see `error_message`).
+pub fn short_reason(message: &str) -> &str {
+    let end = message
+        .find(". ")
+        .map(|i| i + 1)
+        .or_else(|| message.find(" (Detalle:"))
+        .unwrap_or(message.len());
+    &message[..end]
 }
 
 /// Formats a byte count into a human-readable unit (`B`, `KB`, `MB`, `GB`).
@@ -822,6 +899,47 @@ mod tests {
         // Two 60-unit jobs never overlap, and the 500-unit job ran (clamped to the budget).
         assert!(peak.load(Ordering::SeqCst) <= 100);
         assert_eq!(*gate.lock(), 0);
+    }
+
+    #[test]
+    fn error_messages_are_plain_and_keep_the_detail() {
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        let msg = write_error_message(&full);
+        assert!(msg.starts_with("No hay espacio suficiente en el disco."));
+        assert!(msg.contains("(Detalle:"));
+        assert_eq!(short_reason(&msg), "No hay espacio suficiente en el disco.");
+
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(write_error_message(&denied).starts_with("Sin permiso para guardar"));
+
+        let dir = std::env::temp_dir().join("plumajpg_err_test");
+        fs::create_dir_all(&dir).unwrap();
+        let broken = dir.join("rota.jpg");
+        fs::write(&broken, b"\xFF\xD8\xFF\xE0 esto no es una foto").unwrap();
+        let report = process_one(
+            &Job {
+                input_path: broken.clone(),
+                output_path: dir.join("rota_opt.jpg"),
+            },
+            &OptimizeOptions::default(),
+            &OutputMode::Suffix("_opt".into()),
+        );
+        match &report.status {
+            FileStatus::Failed(msg) => {
+                assert!(msg.starts_with("El archivo está dañado"), "{msg}");
+            }
+            _ => panic!("a broken file must fail"),
+        }
+        let missing = process_one(
+            &Job {
+                input_path: dir.join("no_existe.jpg"),
+                output_path: dir.join("no_existe_opt.jpg"),
+            },
+            &OptimizeOptions::default(),
+            &OutputMode::Suffix("_opt".into()),
+        );
+        assert!(matches!(&missing.status, FileStatus::Failed(m) if m.starts_with("La foto ya no está")));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
