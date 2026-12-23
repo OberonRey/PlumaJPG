@@ -6,7 +6,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use walkdir::WalkDir;
 
-use crate::optimizer::{OptimizeError, OptimizeOptions, optimize_file};
+use crate::i18n::tr;
+use crate::optimizer::{OptimizeError, OptimizeOptions, evaluation_pixels, optimize_file};
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp"];
 
@@ -457,20 +458,32 @@ where
     summary
 }
 
-/// Bytes per pixel assumed while an image is being processed: decoded buffer (up to 16-bit
-/// RGBA), the 8-bit RGB copy, a possible resize and the encoder output.
+/// Bytes per image pixel while it is processed: decoded buffer, the 8-bit RGB copy, a
+/// possible resize and the final encoder's buffers.
 const BYTES_PER_PIXEL_ESTIMATE: u64 = 12;
+/// Bytes per evaluated pixel: the precomputed SSIMULACRA2 reference of each tile (nine
+/// float planes over six scales) plus the candidate being compared.
+const BYTES_PER_EVAL_PIXEL: u64 = 52;
+/// Headroom for everything else a job allocates.
+const JOB_OVERHEAD_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Estimated peak memory for optimizing one file, read from the image header only.
+/// Measured peaks (one file at a time): 2 MP capture 351–361 MB, 55 MP photo 1006 MB; the
+/// estimates are 357 MB and 1039 MB. Before counting the tiles, twelve 2 MP captures ran at
+/// once and took 4.1 GB.
 fn estimate_memory_cost(path: &Path) -> u64 {
     let file_size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let pixels = image::ImageReader::open(path)
+    let (width, height) = image::ImageReader::open(path)
         .and_then(|r| r.with_guessed_format())
         .ok()
         .and_then(|r| r.into_dimensions().ok())
-        .map(|(w, h)| w as u64 * h as u64)
-        .unwrap_or(0);
-    pixels * BYTES_PER_PIXEL_ESTIMATE + file_size * 2
+        .unwrap_or((0, 0));
+    let pixels = width as u64 * height as u64;
+    let evaluated = evaluation_pixels(width as usize, height as usize);
+    pixels * BYTES_PER_PIXEL_ESTIMATE
+        + evaluated * BYTES_PER_EVAL_PIXEL
+        + file_size * 2
+        + JOB_OVERHEAD_BYTES
 }
 
 /// Share of the currently free RAM the batch may use (minimum 1 GiB; 4 GiB if unknown).
@@ -687,53 +700,95 @@ fn error_message(err: &OptimizeError) -> String {
     let reason = match err {
         OptimizeError::Io(io) => return read_error_message(io),
         OptimizeError::Decode(image::ImageError::Unsupported(_)) => {
-            "Formato no compatible. PlumaJPG abre JPG, PNG, WebP, TIFF y BMP."
+            tr(
+                "Formato no compatible. PlumaJPG abre JPG, PNG, WebP, TIFF y BMP.",
+                "Unsupported format. PlumaJPG opens JPG, PNG, WebP, TIFF and BMP.",
+            )
         }
         OptimizeError::Decode(image::ImageError::Limits(_)) => {
-            "La foto es demasiado grande para la memoria disponible. Cierra otros programas o usa \"Reducir tamaño\"."
+            tr(
+                "La foto es demasiado grande para la memoria disponible. Cierra otros programas o usa \"Reducir tamaño\".",
+                "The photo is too large for the available memory. Close other programs or use \"Reduce size\".",
+            )
         }
         OptimizeError::Decode(_) => {
-            "El archivo está dañado o no es una imagen válida. Prueba abrirlo en otro programa."
+            tr(
+                "El archivo está dañado o no es una imagen válida. Prueba abrirlo en otro programa.",
+                "The file is damaged or isn’t a valid image. Try opening it in another program.",
+            )
         }
         OptimizeError::DimensionsTooLarge(..) => {
-            "La foto mide más de 65.535 píxeles por lado, el máximo de JPEG. Usa \"Reducir tamaño\"."
+            tr(
+                "La foto mide más de 65.535 píxeles por lado, el máximo de JPEG. Usa \"Reducir tamaño\".",
+                "The photo is over 65,535 pixels on a side, the JPEG maximum. Use \"Reduce size\".",
+            )
         }
-        _ => "Error interno al comprimir la foto. El original no se modificó.",
+        _ => tr(
+                "Error interno al comprimir la foto. El original no se modificó.",
+                "Internal error while compressing the photo. The original wasn’t changed.",
+            ),
     };
-    format!("{reason} (Detalle: {err})")
+    with_detail(reason, &err.to_string())
 }
 
 fn read_error_message(err: &std::io::Error) -> String {
     use std::io::ErrorKind;
     let reason = match err.kind() {
-        ErrorKind::NotFound => "La foto ya no está en su carpeta. Puede que se haya movido o borrado.",
-        ErrorKind::PermissionDenied => "Sin permiso para leer la foto. Revisa los permisos del archivo.",
+        ErrorKind::NotFound => tr(
+                "La foto ya no está en su carpeta. Puede que se haya movido o borrado.",
+                "The photo is no longer in its folder. It may have been moved or deleted.",
+            ),
+        ErrorKind::PermissionDenied => tr(
+                "Sin permiso para leer la foto. Revisa los permisos del archivo.",
+                "No permission to read the photo. Check the file’s permissions.",
+            ),
         _ if is_sharing_violation(err) => {
-            "Otro programa está usando la foto. Ciérralo y vuelve a intentarlo."
+            tr(
+                "Otro programa está usando la foto. Ciérralo y vuelve a intentarlo.",
+                "Another program is using the photo. Close it and try again.",
+            )
         }
-        _ => "No se pudo leer la foto. Revisa que el disco o la unidad sigan conectados.",
+        _ => tr(
+                "No se pudo leer la foto. Revisa que el disco o la unidad sigan conectados.",
+                "Couldn’t read the photo. Check that the disk or drive is still connected.",
+            ),
     };
-    format!("{reason} (Detalle: {err})")
+    with_detail(reason, &err.to_string())
 }
 
 fn write_error_message(err: &std::io::Error) -> String {
     use std::io::ErrorKind;
     let reason = match err.kind() {
         _ if is_disk_full(err) => {
-            "No hay espacio suficiente en el disco. Libera espacio o guarda en otra unidad."
+            tr(
+                "No hay espacio suficiente en el disco. Libera espacio o guarda en otra unidad.",
+                "Not enough space on the disk. Free up space or save to another drive.",
+            )
         }
         ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
-            "Sin permiso para guardar en esa carpeta. Elige otra carpeta en \"Más opciones\"."
+            tr(
+                "Sin permiso para guardar en esa carpeta. Elige otra carpeta en \"Más opciones\".",
+                "No permission to save in that folder. Choose another folder in \"More options\".",
+            )
         }
         _ if is_sharing_violation(err) => {
-            "Otro programa está usando el archivo de destino. Ciérralo y vuelve a intentarlo."
+            tr(
+                "Otro programa está usando el archivo de destino. Ciérralo y vuelve a intentarlo.",
+                "Another program is using the destination file. Close it and try again.",
+            )
         }
         ErrorKind::NotFound => {
-            "La carpeta de destino no existe o se desconectó. Revisa la unidad o elige otra carpeta."
+            tr(
+                "La carpeta de destino no existe o se desconectó. Revisa la unidad o elige otra carpeta.",
+                "The destination folder doesn’t exist or was disconnected. Check the drive or choose another folder.",
+            )
         }
-        _ => "No se pudo guardar la foto optimizada. El original no se modificó.",
+        _ => tr(
+                "No se pudo guardar la foto optimizada. El original no se modificó.",
+                "Couldn’t save the optimized photo. The original wasn’t changed.",
+            ),
     };
-    format!("{reason} (Detalle: {err})")
+    with_detail(reason, &err.to_string())
 }
 
 fn is_disk_full(err: &std::io::Error) -> bool {
@@ -748,12 +803,17 @@ fn is_sharing_violation(err: &std::io::Error) -> bool {
     cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33))
 }
 
+fn with_detail(reason: &str, detail: &str) -> String {
+    format!("{reason} ({} {detail})", tr("Detalle:", "Details:"))
+}
+
 /// The short sentence at the start of a failure message (see `error_message`).
 pub fn short_reason(message: &str) -> &str {
     let end = message
         .find(". ")
         .map(|i| i + 1)
         .or_else(|| message.find(" (Detalle:"))
+        .or_else(|| message.find(" (Details:"))
         .unwrap_or(message.len());
     &message[..end]
 }
@@ -903,6 +963,10 @@ mod tests {
 
     #[test]
     fn error_messages_are_plain_and_keep_the_detail() {
+        let _lock = crate::i18n::TEST_LANGUAGE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::i18n::Language::Spanish.apply();
         let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
         let msg = write_error_message(&full);
         assert!(msg.starts_with("No hay espacio suficiente en el disco."));

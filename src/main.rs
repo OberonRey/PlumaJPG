@@ -4,8 +4,13 @@ use clap::Parser;
 
 use plumajpg::cli::{Cli, run_cli};
 use plumajpg::gui::run_gui;
+use plumajpg::i18n::Language;
+use plumajpg::trf;
 
 fn main() -> ExitCode {
+    // Dialogs follow the system language; the window may switch it from its settings.
+    Language::Auto.apply();
+
     // The main build uses FMA (see .cargo/config.toml). On older CPUs, hand over to the
     // compatible build shipped next to it instead of crashing with an illegal instruction.
     #[cfg(all(target_arch = "x86_64", target_feature = "fma"))]
@@ -22,10 +27,13 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 // The console may already be gone (double click), so also show a dialog.
-                let text = format!(
+                let text = trf!(
                     "PlumaJPG no pudo abrir su ventana. Suele pasar con controladores de video \
                      antiguos: actualízalos e inténtalo otra vez. También puedes usar PlumaJPG \
-                     desde la terminal (plumajpg.exe --help).\n\nDetalle: {err}"
+                     desde la terminal (plumajpg.exe --help).\n\nDetalle: {err}",
+                    "PlumaJPG couldn't open its window. This usually happens with old graphics \
+                     drivers: update them and try again. You can also use PlumaJPG from a \
+                     terminal (plumajpg.exe --help).\n\nDetails: {err}"
                 );
                 eprintln!("{text}");
                 rfd::MessageDialog::new()
@@ -37,6 +45,8 @@ fn main() -> ExitCode {
             }
         }
     } else {
+        // The command line is in Spanish; keep its error messages in the same language.
+        Language::Spanish.apply();
         let code = run_cli(cli);
         ExitCode::from(code as u8)
     }
@@ -90,10 +100,13 @@ fn run_compatible_build() -> ExitCode {
         };
     }
 
-    let text = format!(
+    let text = trf!(
         "Este procesador es anterior a 2013 y no tiene la instrucción FMA que usa esta versión \
          de PlumaJPG. Usa {COMPATIBLE_EXE}, que viene en el mismo .zip: funciona en cualquier \
-         procesador, aunque más lento."
+         procesador, aunque más lento.",
+        "This processor is older than 2013 and lacks the FMA instruction this version of \
+         PlumaJPG uses. Use {COMPATIBLE_EXE}, which comes in the same package: it runs on any \
+         processor, just slower."
     );
     eprintln!("{text}");
     rfd::MessageDialog::new()

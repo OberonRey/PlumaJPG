@@ -11,9 +11,13 @@ use crate::batch::{
     BatchSummary, FileReport, FileStatus, OutputMode, collect_input_files, format_bytes,
     prepare_jobs, run_batch, short_reason,
 };
+use crate::i18n::{Language, tr};
 use crate::optimizer::{ChromaMode, EncoderBackend, OptimizeOptions, QualityPreset};
+use crate::trf;
 
 mod compare;
+#[cfg(test)]
+mod ui_tests;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ThemeMode {
@@ -186,6 +190,7 @@ pub fn run_gui(initial_paths: Vec<PathBuf>) -> eframe::Result {
             };
             let mut app = PlumaJpgApp::new(theme);
             app.load_settings();
+            app.language.apply();
             app.theme.apply_visuals(&cc.egui_ctx);
             if !initial_paths.is_empty() {
                 app.add_paths(initial_paths, &cc.egui_ctx);
@@ -219,6 +224,9 @@ struct PlumaJpgApp {
     saved_settings: String,
     /// True once the user picks light or dark; until then the Windows setting wins.
     theme_chosen: bool,
+    language: Language,
+    /// Off in tests, so they never touch the real settings file.
+    persist_settings: bool,
     compare: Option<compare::CompareView>,
 
     queued_inputs: Vec<PathBuf>,
@@ -262,6 +270,8 @@ impl PlumaJpgApp {
             show_advanced: false,
             saved_settings: String::new(),
             theme_chosen: false,
+            language: Language::Auto,
+            persist_settings: true,
             compare: None,
             queued_inputs: Vec::new(),
             discovered_count: 0,
@@ -435,11 +445,16 @@ impl PlumaJpgApp {
             .as_ref()
             .map(|d| d.display().to_string())
             .unwrap_or_default();
+        let idioma = match self.language {
+            Language::Auto => "auto",
+            Language::Spanish => "es",
+            Language::English => "en",
+        };
         let flag = |b: bool| if b { "si" } else { "no" };
         format!(
             "tema={theme}\nuso={uso}\ncalidad={:.1}\nreducir={reducir}\nreducir_px={}\n\
              metadatos={}\nprogresivo={}\nconservar={}\ncolor={color}\nvelocidad={velocidad}\n\
-             destino={destino}\nsufijo={}\ncarpeta={carpeta}\n",
+             destino={destino}\nsufijo={}\ncarpeta={carpeta}\nidioma={idioma}\n",
             self.custom_ssim2,
             self.custom_max_dim,
             flag(self.preserve_metadata),
@@ -509,6 +524,12 @@ impl PlumaJpgApp {
                     "444" => self.chroma = ChromaMode::Yuv444,
                     _ => {}
                 },
+                "idioma" => match value {
+                    "auto" => self.language = Language::Auto,
+                    "es" => self.language = Language::Spanish,
+                    "en" => self.language = Language::English,
+                    _ => {}
+                },
                 "velocidad" => match value {
                     "liviano" => self.encoder = EncoderBackend::Mozjpeg,
                     "rapido" => self.encoder = EncoderBackend::Classic,
@@ -539,7 +560,7 @@ impl PlumaJpgApp {
 
     /// Writes the settings when they change (not while a slider is being dragged).
     fn save_settings_if_changed(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.pointer.any_down()) {
+        if !self.persist_settings || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
         let now = self.settings_text();
@@ -713,15 +734,21 @@ impl PlumaJpgApp {
                     .color(p.text_primary),
             );
             ui.label(
-                RichText::new("Fotos más livianas, misma calidad")
+                RichText::new(tr("Fotos más livianas, misma calidad", "Lighter photos, same quality"))
                     .size(13.0)
                     .color(p.text_muted),
             );
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (theme_label, theme_hint) = match self.theme {
-                    ThemeMode::Dark => ("Tema claro", "Cambiar a colores claros"),
-                    ThemeMode::Light => ("Tema oscuro", "Cambiar a colores oscuros"),
+                    ThemeMode::Dark => (
+                        tr("Tema claro", "Light theme"),
+                        tr("Cambiar a colores claros", "Switch to light colors"),
+                    ),
+                    ThemeMode::Light => (
+                        tr("Tema oscuro", "Dark theme"),
+                        tr("Cambiar a colores oscuros", "Switch to dark colors"),
+                    ),
                 };
                 if ui
                     .add(egui::Button::new(RichText::new(theme_label).size(12.0)).frame(false))
@@ -737,13 +764,16 @@ impl PlumaJpgApp {
                 }
 
                 let adv_label = if self.show_advanced {
-                    "Ocultar opciones"
+                    tr("Ocultar opciones", "Hide options")
                 } else {
-                    "Más opciones"
+                    tr("Más opciones", "More options")
                 };
                 if ui
                     .selectable_label(self.show_advanced, adv_label)
-                    .on_hover_text("Tamaño, nombre de los archivos y ajustes técnicos")
+                    .on_hover_text(tr(
+                        "Tamaño, nombre de los archivos y ajustes técnicos",
+                        "Size, file names and technical settings",
+                    ))
                     .clicked()
                 {
                     self.show_advanced = !self.show_advanced;
@@ -755,7 +785,7 @@ impl PlumaJpgApp {
     fn pick_photos(&mut self, ctx: &egui::Context) {
         if let Some(files) = rfd::FileDialog::new()
             .add_filter(
-                "Imágenes",
+                tr("Imágenes", "Images"),
                 &["jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp"],
             )
             .pick_files()
@@ -794,15 +824,15 @@ impl PlumaJpgApp {
                     ui.add_space(4.0);
 
                     let headline = if is_hovering {
-                        "Suelta aquí tus fotos".to_string()
+                        tr("Suelta aquí tus fotos", "Drop your photos here").to_string()
                     } else if self.is_scanning() {
-                        "Buscando fotos…".to_string()
+                        tr("Buscando fotos…", "Looking for photos…").to_string()
                     } else if self.discovered_count == 1 {
-                        "1 foto lista".to_string()
+                        tr("1 foto lista", "1 photo ready").to_string()
                     } else if self.discovered_count > 1 {
-                        format!("{} fotos listas", self.discovered_count)
+                        trf!("{} fotos listas", "{} photos ready", self.discovered_count)
                     } else {
-                        "Arrastra tus fotos o carpetas aquí".to_string()
+                        tr("Arrastra tus fotos o carpetas aquí", "Drag your photos or folders here").to_string()
                     };
                     ui.label(
                         RichText::new(headline)
@@ -811,9 +841,9 @@ impl PlumaJpgApp {
                             .color(p.text_primary),
                     );
                     let sub = if self.discovered_count > 0 {
-                        "Puedes arrastrar más fotos o carpetas aquí"
+                        tr("Puedes arrastrar más fotos o carpetas aquí", "You can drag more photos or folders here")
                     } else {
-                        "JPG, PNG, WebP, TIFF o BMP"
+                        tr("JPG, PNG, WebP, TIFF o BMP", "JPG, PNG, WebP, TIFF or BMP")
                     };
                     ui.label(RichText::new(sub).size(12.5).color(p.text_muted));
                     ui.add_space(6.0);
@@ -828,13 +858,13 @@ impl PlumaJpgApp {
                         ui.horizontal(|ui| {
                             ui.add_space(pad);
                             if ui
-                                .add_sized([130.0, 32.0], egui::Button::new("Agregar fotos"))
+                                .add_sized([130.0, 32.0], egui::Button::new(tr("Agregar fotos", "Add photos")))
                                 .clicked()
                             {
                                 self.pick_photos(ctx);
                             }
                             if ui
-                                .add_sized([140.0, 32.0], egui::Button::new("Agregar carpeta"))
+                                .add_sized([140.0, 32.0], egui::Button::new(tr("Agregar carpeta", "Add folder")))
                                 .clicked()
                                 && let Some(dir) = rfd::FileDialog::new().pick_folder()
                             {
@@ -845,7 +875,7 @@ impl PlumaJpgApp {
                                     .add_sized(
                                         [94.0, 32.0],
                                         egui::Button::new(
-                                            RichText::new("Quitar todas").color(p.text_muted),
+                                            RichText::new(tr("Quitar todas", "Remove all")).color(p.text_muted),
                                         )
                                         .frame(false),
                                     )
@@ -861,7 +891,7 @@ impl PlumaJpgApp {
 
     fn draw_purpose(&mut self, ui: &mut egui::Ui, p: Palette) {
         ui.label(
-            RichText::new("¿Para qué son las fotos?")
+            RichText::new(tr("¿Para qué son las fotos?", "What are the photos for?"))
                 .size(14.0)
                 .strong()
                 .color(p.text_primary),
@@ -870,9 +900,21 @@ impl PlumaJpgApp {
         ui.add_enabled_ui(!self.is_running, |ui| {
             ui.columns(3, |cols| {
                 let options = [
-                    (PresetKind::MaxQuality, "Guardar o imprimir", "La máxima calidad"),
-                    (PresetKind::Balanced, "Uso general", "Recomendado"),
-                    (PresetKind::WebCompact, "Web y envío", "Lo más liviano"),
+                    (
+                        PresetKind::MaxQuality,
+                        tr("Guardar o imprimir", "Keep or print"),
+                        tr("La máxima calidad", "Highest quality"),
+                    ),
+                    (
+                        PresetKind::Balanced,
+                        tr("Uso general", "General use"),
+                        tr("Recomendado", "Recommended"),
+                    ),
+                    (
+                        PresetKind::WebCompact,
+                        tr("Web y envío", "Web and sharing"),
+                        tr("Lo más liviano", "Smallest files"),
+                    ),
                 ];
                 for (col, (kind, title, sub)) in options.into_iter().enumerate() {
                     if purpose_card(&mut cols[col], self.preset_kind == kind, title, sub, p) {
@@ -883,8 +925,9 @@ impl PlumaJpgApp {
         });
         if self.preset_kind == PresetKind::Custom {
             ui.label(
-                RichText::new(format!(
+                RichText::new(trf!(
                     "Usando una calidad personalizada ({:.0}). Cámbiala en «Más opciones».",
+                    "Using a custom quality ({:.0}). Change it in “More options”.",
                     self.custom_ssim2
                 ))
                 .size(12.0)
@@ -896,8 +939,11 @@ impl PlumaJpgApp {
     fn destination_text(&self) -> (String, bool) {
         match self.output_choice {
             OutputChoice::NextToPhotos => (
-                "Se guardan en una carpeta nueva «PlumaJPG» junto a tus fotos. Tus originales no se tocan."
-                    .to_string(),
+                tr(
+                    "Se guardan en una carpeta nueva «PlumaJPG» junto a tus fotos. Tus originales no se tocan.",
+                    "Saved in a new “PlumaJPG” folder next to your photos. Your originals stay untouched.",
+                )
+                .to_string(),
                 false,
             ),
             OutputChoice::Directory => {
@@ -907,7 +953,10 @@ impl PlumaJpgApp {
                     .and_then(|d| d.file_name().and_then(|n| n.to_str()))
                     .unwrap_or("PlumaJPG");
                 (
-                    format!("Se guardan en la carpeta «{name}». Tus originales no se tocan."),
+                    trf!(
+                        "Se guardan en la carpeta «{name}». Tus originales no se tocan.",
+                        "Saved in the “{name}” folder. Your originals stay untouched."
+                    ),
                     false,
                 )
             }
@@ -918,14 +967,19 @@ impl PlumaJpgApp {
                     self.suffix.trim()
                 };
                 (
-                    format!(
-                        "Se guardan junto a cada foto, con «{suffix}» al final del nombre. Tus originales no se tocan."
+                    trf!(
+                        "Se guardan junto a cada foto, con «{suffix}» al final del nombre. Tus originales no se tocan.",
+                        "Saved next to each photo, with “{suffix}” at the end of the name. Your originals stay untouched."
                     ),
                     false,
                 )
             }
             OutputChoice::Overwrite => (
-                "Las fotos optimizadas reemplazan a los originales.".to_string(),
+                tr(
+                    "Las fotos optimizadas reemplazan a los originales.",
+                    "The optimized photos replace the originals.",
+                )
+                .to_string(),
                 true,
             ),
         }
@@ -947,7 +1001,7 @@ impl PlumaJpgApp {
             if !self.is_running
                 && ui
                     .add(
-                        egui::Button::new(RichText::new("Cambiar").size(12.5).color(p.accent))
+                        egui::Button::new(RichText::new(tr("Cambiar", "Change")).size(12.5).color(p.accent))
                             .frame(false),
                     )
                     .clicked()
@@ -960,7 +1014,7 @@ impl PlumaJpgApp {
     fn draw_main_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: Palette) {
         let size = Vec2::new(ui.available_width(), 44.0);
         if self.is_running {
-            let btn = egui::Button::new(RichText::new("Cancelar").size(15.0).strong())
+            let btn = egui::Button::new(RichText::new(tr("Cancelar", "Cancel")).size(15.0).strong())
                 .corner_radius(CornerRadius::same(10));
             if ui.add_sized(size, btn).clicked()
                 && let Some(flag) = &self.cancel_flag
@@ -971,13 +1025,13 @@ impl PlumaJpgApp {
         }
 
         let label = if self.is_scanning() {
-            "Buscando fotos…".to_string()
+            tr("Buscando fotos…", "Looking for photos…").to_string()
         } else if self.discovered_count == 0 {
-            "Agrega fotos para empezar".to_string()
+            tr("Agrega fotos para empezar", "Add photos to start").to_string()
         } else if self.discovered_count == 1 {
-            "Optimizar 1 foto".to_string()
+            tr("Optimizar 1 foto", "Optimize 1 photo").to_string()
         } else {
-            format!("Optimizar {} fotos", self.discovered_count)
+            trf!("Optimizar {} fotos", "Optimize {} photos", self.discovered_count)
         };
         let btn = egui::Button::new(
             RichText::new(label)
@@ -1014,26 +1068,29 @@ impl PlumaJpgApp {
                 ui.columns(2, |cols| {
                     // Left: where and how big.
                     let ui = &mut cols[0];
-                    heading(ui, "Dónde guardar");
+                    heading(ui, tr("Dónde guardar", "Where to save"));
                     ui.radio_value(
                         &mut self.output_choice,
                         OutputChoice::NextToPhotos,
-                        "En una carpeta nueva «PlumaJPG» junto a tus fotos",
+                        tr(
+                            "En una carpeta nueva «PlumaJPG» junto a tus fotos",
+                            "In a new “PlumaJPG” folder next to your photos",
+                        ),
                     );
                     ui.horizontal(|ui| {
                         ui.radio_value(
                             &mut self.output_choice,
                             OutputChoice::Directory,
-                            "En otra carpeta",
+                            tr("En otra carpeta", "In another folder"),
                         );
                         if self.output_choice == OutputChoice::Directory {
                             let name = self
                                 .output_dir
                                 .as_ref()
                                 .and_then(|d| d.file_name().and_then(|n| n.to_str()))
-                                .unwrap_or("sin elegir")
+                                .unwrap_or(tr("sin elegir", "not chosen"))
                                 .to_string();
-                            if ui.small_button("Elegir…").clicked()
+                            if ui.small_button(tr("Elegir…", "Choose…")).clicked()
                                 && let Some(dir) = rfd::FileDialog::new().pick_folder()
                             {
                                 self.output_dir = Some(dir);
@@ -1045,19 +1102,19 @@ impl PlumaJpgApp {
                         ui.radio_value(
                             &mut self.output_choice,
                             OutputChoice::Suffix,
-                            "Junto a cada foto, con",
+                            tr("Junto a cada foto, con", "Next to each photo, with"),
                         );
                         ui.add(egui::TextEdit::singleline(&mut self.suffix).desired_width(56.0));
-                        ui.label(RichText::new("en el nombre").size(12.0).color(p.text_muted));
+                        ui.label(RichText::new(tr("en el nombre", "in the name")).size(12.0).color(p.text_muted));
                     });
                     ui.radio_value(
                         &mut self.output_choice,
                         OutputChoice::Overwrite,
-                        RichText::new("Reemplazar los originales").color(p.warning),
+                        RichText::new(tr("Reemplazar los originales", "Replace the originals")).color(p.warning),
                     );
 
                     ui.add_space(6.0);
-                    heading(ui, "Reducir tamaño");
+                    heading(ui, tr("Reducir tamaño", "Reduce size"));
                     ui.horizontal(|ui| {
                         egui::ComboBox::from_id_salt("resize_preset")
                             .width(190.0)
@@ -1087,17 +1144,20 @@ impl PlumaJpgApp {
                         }
                     });
                     ui.label(
-                        RichText::new("Achica solo las fotos más grandes que esa medida.")
+                        RichText::new(tr(
+                            "Achica solo las fotos más grandes que esa medida.",
+                            "Only shrinks photos larger than that size.",
+                        ))
                             .size(11.5)
                             .color(p.text_muted),
                     );
 
                     // Right: quality and technical settings.
                     let ui = &mut cols[1];
-                    heading(ui, "Calidad");
+                    heading(ui, tr("Calidad", "Quality"));
                     let mut custom = self.preset_kind == PresetKind::Custom;
                     if ui
-                        .checkbox(&mut custom, "Elegir la calidad a mano")
+                        .checkbox(&mut custom, tr("Elegir la calidad a mano", "Choose the quality by hand"))
                         .changed()
                     {
                         self.preset_kind = if custom {
@@ -1110,40 +1170,77 @@ impl PlumaJpgApp {
                         ui.add(
                             egui::Slider::new(&mut self.custom_ssim2, 55.0..=92.0)
                                 .step_by(0.5)
-                                .text("calidad"),
+                                .text(tr("calidad", "quality")),
                         )
                         .on_hover_text(
-                            "Nivel de calidad SSIMULACRA2: 70 ≈ web, 75 ≈ uso general, 82 ≈ máxima",
+                            tr(
+                                "Nivel de calidad SSIMULACRA2: 70 ~ web, 75 ~ uso general, 82 ~ máxima",
+                                "SSIMULACRA2 quality level: 70 ~ web, 75 ~ general use, 82 ~ highest",
+                            ),
                         );
                     }
 
                     ui.add_space(6.0);
-                    heading(ui, "Ajustes técnicos");
+                    heading(ui, tr("Ajustes técnicos", "Technical settings"));
                     ui.checkbox(
                         &mut self.preserve_metadata,
-                        "Conservar los datos de la foto (fecha, cámara, GPS, color)",
+                        tr(
+                            "Conservar los datos de la foto (fecha, cámara, GPS, color)",
+                            "Keep the photo’s data (date, camera, GPS, color)",
+                        ),
                     );
                     ui.checkbox(
                         &mut self.keep_original_if_larger,
-                        "Si no se puede achicar, dejar la foto como está",
+                        tr(
+                            "Si no se puede achicar, dejar la foto como está",
+                            "If it can’t get smaller, leave the photo as it is",
+                        ),
                     );
-                    ui.checkbox(&mut self.progressive, "Carga progresiva (para web)");
+                    ui.checkbox(
+                        &mut self.progressive,
+                        tr("Carga progresiva (para web)", "Progressive loading (for the web)"),
+                    );
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Color:").size(12.0).color(p.text_muted));
-                        ui.selectable_value(&mut self.chroma, ChromaMode::Auto, "Automático");
+                        ui.label(RichText::new(tr("Color:", "Color:")).size(12.0).color(p.text_muted));
+                        ui.selectable_value(&mut self.chroma, ChromaMode::Auto, tr("Automático", "Automatic"));
                         ui.selectable_value(&mut self.chroma, ChromaMode::Yuv420, "4:2:0");
                         ui.selectable_value(&mut self.chroma, ChromaMode::Yuv444, "4:4:4");
                     });
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Velocidad:").size(12.0).color(p.text_muted));
+                        ui.label(RichText::new(tr("Velocidad:", "Speed:")).size(12.0).color(p.text_muted));
                         ui.selectable_value(
                             &mut self.encoder,
                             EncoderBackend::Mozjpeg,
-                            "Archivos más livianos",
+                            tr("Archivos más livianos", "Smaller files"),
                         )
-                        .on_hover_text("mozjpeg: archivos más pequeños, más lento");
-                        ui.selectable_value(&mut self.encoder, EncoderBackend::Classic, "Más rápido")
-                            .on_hover_text("Unas 2 veces más veloz, archivos ~12 % más grandes");
+                        .on_hover_text(tr(
+                            "mozjpeg: archivos más pequeños, más lento",
+                            "mozjpeg: smaller files, slower",
+                        ));
+                        ui.selectable_value(&mut self.encoder, EncoderBackend::Classic, tr("Más rápido", "Faster"))
+                            .on_hover_text(tr(
+                                "Unas 2 veces más veloz, archivos ~12 % más grandes",
+                                "About 2x faster, files ~12% larger",
+                            ));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(tr("Idioma:", "Language:"))
+                                .size(12.0)
+                                .color(p.text_muted),
+                        );
+                        let before = self.language;
+                        ui.selectable_value(
+                            &mut self.language,
+                            Language::Auto,
+                            tr("Automático", "Automatic"),
+                        )
+                        .on_hover_text(tr("El idioma de tu sistema", "Your system's language"));
+                        ui.selectable_value(&mut self.language, Language::Spanish, "Español");
+                        ui.selectable_value(&mut self.language, Language::English, "English");
+                        if self.language != before {
+                            self.language.apply();
+                        }
                     });
                 });
             });
@@ -1158,10 +1255,11 @@ impl PlumaJpgApp {
                 0.0
             };
             let text = if self.total_to_process == 0 {
-                "Preparando…".to_string()
+                tr("Preparando…", "Getting ready…").to_string()
             } else {
-                format!(
+                trf!(
                     "Optimizando {} de {}…",
+                    "Optimizing {} of {}…",
                     (self.processed_count + 1).min(self.total_to_process),
                     self.total_to_process
                 )
@@ -1198,12 +1296,19 @@ impl PlumaJpgApp {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        let lead = if summary.cancelled { "Cancelado" } else { "Listo" };
+                        let saved_text = format_bytes(saved);
+                        let headline = match summary.cancelled {
+                            true => trf!(
+                                "Cancelado: ahorraste {saved_text} ({pct:.0} %)",
+                                "Cancelled: you saved {saved_text} ({pct:.0}%)"
+                            ),
+                            false => trf!(
+                                "Listo: ahorraste {saved_text} ({pct:.0} %)",
+                                "Done: you saved {saved_text} ({pct:.0}%)"
+                            ),
+                        };
                         ui.label(
-                            RichText::new(format!(
-                                "{lead}: ahorraste {} ({pct:.0} %)",
-                                format_bytes(saved)
-                            ))
+                            RichText::new(headline)
                             .size(16.0)
                             .strong()
                             .color(p.success),
@@ -1211,19 +1316,20 @@ impl PlumaJpgApp {
                         let mut parts = Vec::new();
                         match summary.optimized_count {
                             0 => {}
-                            1 => parts.push("1 foto optimizada".to_string()),
-                            n => parts.push(format!("{n} fotos optimizadas")),
+                            1 => parts.push(tr("1 foto optimizada", "1 photo optimized").to_string()),
+                            n => parts.push(trf!("{n} fotos optimizadas", "{n} photos optimized")),
                         }
                         match summary.kept_original_count {
                             0 => {}
-                            1 => parts.push("1 ya estaba óptima".to_string()),
-                            n => parts.push(format!("{n} ya estaban óptimas")),
+                            1 => parts.push(tr("1 ya estaba óptima", "1 was already optimal").to_string()),
+                            n => parts.push(trf!("{n} ya estaban óptimas", "{n} were already optimal")),
                         }
                         if summary.failed_count > 0 {
-                            parts.push(format!("{} con error", summary.failed_count));
+                            parts.push(trf!("{} con error", "{} failed", summary.failed_count));
                         }
-                        let mut detail = format!(
-                            "{} → {}",
+                        let mut detail = trf!(
+                            "De {} a {}",
+                            "From {} to {}",
                             format_bytes(self.live_original_bytes),
                             format_bytes(self.live_final_bytes)
                         );
@@ -1233,8 +1339,9 @@ impl PlumaJpgApp {
                         ui.label(RichText::new(detail).size(12.5).color(p.text_muted));
                         if self.skipped_previous > 0 {
                             ui.label(
-                                RichText::new(format!(
+                                RichText::new(trf!(
                                     "Se omitieron {} archivos que ya eran resultados de PlumaJPG.",
+                                    "Skipped {} files that were already PlumaJPG results.",
                                     self.skipped_previous
                                 ))
                                 .size(11.5)
@@ -1244,7 +1351,7 @@ impl PlumaJpgApp {
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .add_sized([130.0, 34.0], egui::Button::new("Abrir carpeta"))
+                            .add_sized([130.0, 34.0], egui::Button::new(tr("Abrir carpeta", "Open folder")))
                             .clicked()
                         {
                             self.open_output_folder();
@@ -1268,9 +1375,13 @@ impl PlumaJpgApp {
             }
             reasons.sort_by(|a, b| b.1.cmp(&a.1));
             let lead = if summary.failed_count == 1 {
-                "1 foto no se pudo procesar".to_string()
+                tr("1 foto no se pudo procesar", "1 photo couldn’t be processed").to_string()
             } else {
-                format!("{} fotos no se pudieron procesar", summary.failed_count)
+                trf!(
+                    "{} fotos no se pudieron procesar",
+                    "{} photos couldn’t be processed",
+                    summary.failed_count
+                )
             };
             let detail = reasons.first().map(|(r, _)| *r).unwrap_or("");
             ui.add_space(4.0);
@@ -1287,7 +1398,10 @@ impl PlumaJpgApp {
                     );
                     if reasons.len() > 1 {
                         ui.label(
-                            RichText::new("Pasa el mouse sobre cada error de la tabla para ver el motivo.")
+                            RichText::new(tr(
+                                "Pasa el mouse sobre cada error de la tabla para ver el motivo.",
+                                "Hover over each error in the table to see why.",
+                            ))
                                 .size(11.5)
                                 .color(p.text_muted),
                         );
@@ -1300,17 +1414,20 @@ impl PlumaJpgApp {
         let modal = egui::Modal::new(egui::Id::unique("confirm_overwrite")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(
-                RichText::new("¿Reemplazar los originales?")
+                RichText::new(tr("¿Reemplazar los originales?", "Replace the originals?"))
                     .size(17.0)
                     .strong()
                     .color(p.text_primary),
             );
             ui.add_space(6.0);
             ui.label(
-                RichText::new(format!(
+                RichText::new(trf!(
                     "Se procesarán {} imagen(es). Los JPEG originales se sobrescriben y no \
                      se pueden recuperar desde PlumaJPG. Los PNG, WebP, TIFF y BMP no se \
                      tocan: se guarda un .jpg nuevo a su lado.",
+                    "{} image(s) will be processed. The original JPEGs are overwritten and \
+                     can’t be recovered from PlumaJPG. PNG, WebP, TIFF and BMP files are not \
+                     touched: a new .jpg is saved next to them.",
                     self.discovered_count
                 ))
                 .color(p.text_muted),
@@ -1320,14 +1437,14 @@ impl PlumaJpgApp {
             let mut decision = None;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let confirm = egui::Button::new(
-                    RichText::new("Reemplazar").strong().color(Color32::WHITE),
+                    RichText::new(tr("Reemplazar", "Replace")).strong().color(Color32::WHITE),
                 )
                 .fill(p.accent)
                 .corner_radius(CornerRadius::same(8));
                 if ui.add(confirm).clicked() {
                     decision = Some(true);
                 }
-                if ui.button("Cancelar").clicked() {
+                if ui.button(tr("Cancelar", "Cancel")).clicked() {
                     decision = Some(false);
                 }
             });
@@ -1357,7 +1474,10 @@ impl PlumaJpgApp {
         let mut clicked = None;
         if self.reports.iter().any(is_comparable) {
             ui.label(
-                RichText::new("Haz clic en una foto para comparar el antes y el después.")
+                RichText::new(tr(
+                    "Haz clic en una foto para comparar el antes y el después.",
+                    "Click a photo to compare before and after.",
+                ))
                     .size(12.0)
                     .color(p.text_muted),
             );
@@ -1365,7 +1485,13 @@ impl PlumaJpgApp {
 
         const ROW_HEIGHT: f32 = 26.0;
         const COLUMN_SHARES: [f32; 5] = [0.34, 0.13, 0.13, 0.14, 0.26];
-        const HEADERS: [&str; 5] = ["Foto", "Antes", "Después", "Ahorro", "Estado"];
+        let headers: [&str; 5] = [
+            tr("Foto", "Photo"),
+            tr("Antes", "Before"),
+            tr("Después", "After"),
+            tr("Ahorro", "Saved"),
+            tr("Estado", "Status"),
+        ];
 
         draw_card(ui, p, |ui| {
             let total_width = ui.available_width();
@@ -1373,7 +1499,7 @@ impl PlumaJpgApp {
 
             table_row(ui, &widths, ROW_HEIGHT, None, |ui, col| {
                 ui.add(
-                    egui::Label::new(RichText::new(HEADERS[col]).strong().color(p.text_muted))
+                    egui::Label::new(RichText::new(headers[col]).strong().color(p.text_muted))
                         .truncate(),
                 );
             });
@@ -1459,7 +1585,7 @@ fn is_comparable(report: &FileReport) -> bool {
 /// Technical details shown on hover over the status, so the table itself stays plain.
 fn technical_details(report: &FileReport) -> String {
     let size = if report.width > 0 {
-        format!("{}×{} px", report.width, report.height)
+        format!("{}x{} px", report.width, report.height)
     } else {
         String::new()
     };
@@ -1472,23 +1598,37 @@ fn technical_details(report: &FileReport) -> String {
             let score = ssimulacra2
                 .map(|s| format!("{s:.1}"))
                 .unwrap_or_else(|| "-".into());
-            let resized = if *resized { " · tamaño reducido" } else { "" };
-            format!("Calidad JPEG {chosen_quality} · SSIMULACRA2 {score}{resized}")
+            let resized = if *resized { tr(" · tamaño reducido", " · size reduced") } else { "" };
+            trf!(
+                "Calidad JPEG {chosen_quality} · SSIMULACRA2 {score}{resized}",
+                "JPEG quality {chosen_quality} · SSIMULACRA2 {score}{resized}"
+            )
         }
-        FileStatus::Lossless => "Recomprimida sin pérdida: los píxeles son idénticos".into(),
-        FileStatus::KeptOriginal => "No se logró achicar sin perder calidad".into(),
+        FileStatus::Lossless => tr(
+            "Recomprimida sin pérdida: los píxeles son idénticos",
+            "Recompressed losslessly: the pixels are identical",
+        )
+        .into(),
+        FileStatus::KeptOriginal => tr(
+            "No se logró achicar sin perder calidad",
+            "Couldn’t get smaller without losing quality",
+        )
+        .into(),
         FileStatus::Failed(err) => err.clone(),
     };
     let out = report
         .output_path
         .as_ref()
-        .map(|o| format!("\n→ {}", o.display()))
+        .map(|o| trf!("\nGuardada en: {}", "\nSaved as: {}", o.display()))
         .unwrap_or_default();
     format!("{size}\n{detail}{out}").trim_start().to_string()
 }
 
 fn draw_result_cell(ui: &mut egui::Ui, report: &FileReport, col: usize, p: Palette) {
-    let text = |ui: &mut egui::Ui, rich: RichText| ui.add(egui::Label::new(rich).truncate());
+    // Not selectable, so a click on the text reaches the row underneath (it opens the comparison).
+    let text = |ui: &mut egui::Ui, rich: RichText| {
+        ui.add(egui::Label::new(rich).truncate().selectable(false))
+    };
     let failed = matches!(report.status, FileStatus::Failed(_));
     match col {
         0 => {
@@ -1496,7 +1636,7 @@ fn draw_result_cell(ui: &mut egui::Ui, report: &FileReport, col: usize, p: Palet
                 .input_path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or("archivo");
+                .unwrap_or(tr("archivo", "file"));
             text(ui, RichText::new(name).color(p.text_primary))
                 .on_hover_text(report.input_path.display().to_string());
         }
@@ -1520,7 +1660,11 @@ fn draw_result_cell(ui: &mut egui::Ui, report: &FileReport, col: usize, p: Palet
             } else {
                 text(
                     ui,
-                    RichText::new(format!("{:.0} % menos", report.savings_percent()))
+                    RichText::new(trf!(
+                        "{:.0} % menos",
+                        "{:.0}% smaller",
+                        report.savings_percent()
+                    ))
                         .strong()
                         .color(p.success),
                 );
@@ -1529,10 +1673,12 @@ fn draw_result_cell(ui: &mut egui::Ui, report: &FileReport, col: usize, p: Palet
         _ => {
             let (label, color) = match &report.status {
                 FileStatus::Optimized { resized: true, .. } => {
-                    ("Optimizada y achicada", p.text_muted)
+                    (tr("Optimizada y achicada", "Optimized and resized"), p.text_muted)
                 }
-                FileStatus::Optimized { .. } | FileStatus::Lossless => ("Optimizada", p.text_muted),
-                FileStatus::KeptOriginal => ("Ya estaba óptima", p.text_muted),
+                FileStatus::Optimized { .. } | FileStatus::Lossless => {
+                    (tr("Optimizada", "Optimized"), p.text_muted)
+                }
+                FileStatus::KeptOriginal => (tr("Ya estaba óptima", "Already optimal"), p.text_muted),
                 FileStatus::Failed(msg) => (short_reason(msg), p.error),
             };
             text(ui, RichText::new(label).size(12.5).color(color))
@@ -1591,12 +1737,12 @@ fn purpose_card(ui: &mut egui::Ui, selected: bool, title: &str, sub: &str, p: Pa
 
 fn resize_label(preset: ResizePreset) -> &'static str {
     match preset {
-        ResizePreset::Original => "No reducir",
+        ResizePreset::Original => tr("No reducir", "Don’t reduce"),
         ResizePreset::Uhd4k => "4K (3840 px)",
         ResizePreset::Web2048 => "Web (2048 px)",
         ResizePreset::FullHd => "Full HD (1920 px)",
-        ResizePreset::Social1200 => "Redes sociales (1200 px)",
-        ResizePreset::Custom => "Otra medida",
+        ResizePreset::Social1200 => tr("Redes sociales (1200 px)", "Social media (1200 px)"),
+        ResizePreset::Custom => tr("Otra medida", "Other size"),
     }
 }
 

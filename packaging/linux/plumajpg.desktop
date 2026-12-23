@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=PlumaJPG
+GenericName=JPEG optimizer
+GenericName[es]=Optimizador de JPEG
+Comment=Lighter photos, same quality
+Comment[es]=Fotos más livianas, misma calidad
+Exec=plumajpg --gui %F
+Icon=plumajpg
+Terminal=false
+Categories=Graphics;Photography;
+MimeType=image/jpeg;image/png;image/webp;image/tiff;image/bmp;
+Keywords=jpeg;jpg;photo;compress;optimize;foto;comprimir;

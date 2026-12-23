@@ -12,7 +12,7 @@ Optimizador perceptual de imágenes JPEG escrito en Rust: reduce mucho el peso d
 - **Búsqueda perceptual (`SSIMULACRA2`)**: en lugar de aplicar una calidad fija a todas las fotos, busca para cada una la calidad mínima (`q`) que mantiene la fidelidad visual por encima del umbral del preset elegido.
 - **Compresor mozjpeg (`mozjpeg-rs`)**: cuantización trellis, *deringing* y tablas de cuantización perceptuales (Klein), con el color 5 puntos de calidad por encima del brillo, y salida JPEG progresiva estándar compatible con cualquier visor. En 12 fotos de cámara deja archivos ~18 % más pequeños que un compresor JPEG estándar con la misma calidad real (medida en toda la imagen). Con `--fast` (o "Velocidad: Más rápido" en *Más opciones*) usa `jpeg-encoder`: unas 2 veces más veloz en lote, archivos ~12 % más grandes.
 - **Evaluación de toda la foto**: mide la calidad en 24 teselas de 512 px repartidas por toda la imagen, así ninguna zona queda sin revisar y la calidad sale pareja entre fotos; además, ninguna tesela puede quedar más de 6 puntos bajo el objetivo. Compara el croma 4:2:0 contra 4:4:4 con una muestra de toda la foto y descarta pronto la opción que claramente pesa más. Probado con fotos de cámara, celular y web, capturas de juegos y fotogramas de anime: la calidad real queda a ±1,5 puntos del objetivo en todos los tipos.
-- **Optimización sin pérdida (`tzim`)**: si recomprimir no compensa, reescribe la codificación interna del JPEG original (tablas Huffman óptimas) sin tocar un solo píxel, y lo verifica con un segundo decodificador antes de usarlo.
+- **Optimización sin pérdida (`tzim` y mozjpeg)**: si recomprimir no compensa, reescribe la codificación interna del JPEG original sin tocar un solo píxel: tablas Huffman óptimas y, con mozjpeg, escaneos progresivos optimizados. Funciona con JPEG baseline y progresivos, y se usa solo si un segundo decodificador confirma que los píxeles son idénticos.
 - **Preservación de metadatos (`img-parts`)**: conserva `EXIF`, perfil de color `ICC` y `XMP` (o aplica la orientación EXIF a los píxeles si eliges `--strip-metadata`).
 - **Redimensionado opcional**: reduce imágenes que superen un lado largo máximo con filtro `Lanczos3`.
 - **Procesamiento por lotes**: usa todos los núcleos, con un límite de memoria para fotos muy grandes.
@@ -26,7 +26,9 @@ En la página de [Releases](https://github.com/OberonRey/PlumaJPG/releases):
 
 - **Windows**: `plumajpg-X.Y.Z-setup.exe` (instalador, con acceso directo en el menú Inicio y opción de escritorio; no pide permisos de administrador) o `plumajpg-X.Y.Z-windows-x64.zip` (sin instalar).
 - **macOS** (Apple silicon e Intel, macOS 11+): `plumajpg-X.Y.Z-macos.zip` con `PlumaJPG.app`. No está firmada por Apple: la primera vez, abre la app con clic derecho → *Abrir*.
-- **Linux** (x86-64): `plumajpg-X.Y.Z-linux-x64.tar.gz`.
+- **Linux** (x86-64): `plumajpg_X.Y.Z_amd64.deb` (Debian, Ubuntu, Mint…: se instala con doble clic o `sudo apt install ./plumajpg_X.Y.Z_amd64.deb` y aparece en el menú de aplicaciones), `PlumaJPG-X.Y.Z-x86_64.AppImage` (cualquier distribución, sin instalar: dale permiso de ejecución y ábrelo) o `plumajpg-X.Y.Z-linux-x64.tar.gz`.
+
+La ventana está en español o en inglés según el idioma del sistema (se cambia en *Más opciones*).
 
 Cada paquete trae dos ejecutables: `plumajpg` usa la instrucción FMA (procesadores Intel 2013+ / AMD 2012+) y `plumajpg-compatible` funciona en cualquier procesador, unas 2 veces más lento. Si el procesador no tiene FMA, `plumajpg` abre solo la versión compatible.
 
@@ -75,7 +77,7 @@ Perceptual JPEG optimizer written in Rust: it shrinks your photos a lot while ke
 - **Perceptual search (`SSIMULACRA2`)**: instead of using one fixed quality for every photo, it finds, for each photo, the lowest JPEG quality (`q`) that keeps visual fidelity above the chosen preset's threshold.
 - **mozjpeg encoder (`mozjpeg-rs`)**: trellis quantization, deringing and perceptual quantization tables (Klein) with color kept 5 quality points above brightness, producing standard progressive JPEGs that open in any viewer. On 12 camera photos it produces files ~18% smaller than a standard JPEG encoder at the same real quality (measured over the whole image). With `--fast` (or "Velocidad: Más rápido" under *Más opciones*) it uses `jpeg-encoder`: about 2x faster for batches, files ~12% larger.
 - **Whole-photo evaluation**: quality is measured on 24 tiles of 512 px spread over the entire image, so no area goes unchecked and quality stays even across photos; no tile may fall more than 6 points below the target. 4:2:0 vs 4:4:4 chroma is compared on a sample of the whole photo, and the option that is clearly larger is dropped early. Tested on camera, phone and web photos, game captures and anime frames: real quality lands within ±1.5 points of the target for every kind.
-- **Lossless optimization (`tzim`)**: when recompressing doesn't pay off, it rewrites the original JPEG's entropy coding (optimal Huffman tables) without changing a single pixel, and verifies the result with a second decoder before using it.
+- **Lossless optimization (`tzim` and mozjpeg)**: when recompressing doesn't pay off, it rewrites the original JPEG's entropy coding without changing a single pixel: optimal Huffman tables and, with mozjpeg, optimized progressive scans. It works on baseline and progressive JPEGs, and is used only when a second decoder confirms the pixels are identical.
 - **Metadata preservation (`img-parts`)**: keeps `EXIF`, `ICC` color profile and `XMP` (or applies the EXIF orientation to the pixels when you choose `--strip-metadata`).
 - **Optional resizing**: downsizes images whose long side exceeds a maximum, with a `Lanczos3` filter.
 - **Batch processing**: uses every CPU core, with a memory limit for very large photos.
@@ -89,15 +91,17 @@ From the [Releases](https://github.com/OberonRey/PlumaJPG/releases) page:
 
 - **Windows**: `plumajpg-X.Y.Z-setup.exe` (installer with a Start menu shortcut and an optional desktop one; no administrator rights needed) or `plumajpg-X.Y.Z-windows-x64.zip` (no install).
 - **macOS** (Apple silicon and Intel, macOS 11+): `plumajpg-X.Y.Z-macos.zip` with `PlumaJPG.app`. It isn't signed by Apple: the first time, open it with right-click → *Open*.
-- **Linux** (x86-64): `plumajpg-X.Y.Z-linux-x64.tar.gz`.
+- **Linux** (x86-64): `plumajpg_X.Y.Z_amd64.deb` (Debian, Ubuntu, Mint…: install it with a double click or `sudo apt install ./plumajpg_X.Y.Z_amd64.deb` and it shows up in the applications menu), `PlumaJPG-X.Y.Z-x86_64.AppImage` (any distribution, no install: make it executable and open it) or `plumajpg-X.Y.Z-linux-x64.tar.gz`.
+
+The window is in Spanish or English, following the system language (it can be changed under *More options*).
 
 Each package has two executables: `plumajpg` uses the FMA instruction (Intel 2013+ / AMD 2012+ CPUs) and `plumajpg-compatible` runs on any CPU, about 2x slower. On a CPU without FMA, `plumajpg` starts the compatible build by itself.
 
 ### Usage
 
-**Desktop app**: double-click `plumajpg.exe` (or run it with `--gui`). Drag photos or folders into the window, choose what they are for (*Guardar o imprimir*, *Uso general* or *Web y envío*) and press *Optimizar* (the interface is in Spanish). Optimized photos go into a new `PlumaJPG` folder next to the originals; every other setting is under *Más opciones*. When it finishes, click a photo in the table to compare before and after side by side, fitted to the window or at real size (100%). The app remembers your settings for next time.
+**Desktop app**: double-click `plumajpg.exe` (or run it with `--gui`). Drag photos or folders into the window, choose what they are for (*Keep or print*, *General use* or *Web and sharing*) and press *Optimize*. Optimized photos go into a new `PlumaJPG` folder next to the originals; every other setting is under *More options*. When it finishes, click a photo in the table to compare before and after side by side, fitted to the window or at real size (100%). The app remembers your settings for next time.
 
-**Command line**:
+**Command line** (its messages are in Spanish):
 ```powershell
 # Optimize a whole folder with the Balanced preset (SSIMULACRA2 >= 75)
 .\plumajpg.exe C:\path\to\photos

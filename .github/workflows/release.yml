@@ -108,16 +108,24 @@ jobs:
           cargo build --release
           RUSTFLAGS="" CARGO_TARGET_DIR=target-compatible cargo build --release
 
-      - name: Package
+      - name: Package (tar.gz, .deb and AppImage)
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          name="plumajpg-$version-linux-x64"
-          mkdir -p dist "$name"
-          cp target/release/plumajpg "$name/"
-          cp target-compatible/release/plumajpg "$name/plumajpg-compatible"
-          cp README.md LICENSE "$name/"
-          python3 scripts/third_party_licenses.py x86_64-unknown-linux-gnu "$name/THIRD_PARTY_LICENSES.txt"
-          tar -czf "dist/$name.tar.gz" "$name"
+          bash packaging/linux/package.sh target/release/plumajpg target-compatible/release/plumajpg "$version"
+
+      - name: Check the .deb package
+        run: |
+          deb=$(ls dist/*.deb)
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          sudo apt-get install -y "./$deb"
+          plumajpg --version
+          ldd /usr/lib/plumajpg/plumajpg
+
+      - name: Check the AppImage
+        run: |
+          chmod +x dist/*.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 dist/*.AppImage --version
 
       - uses: actions/upload-artifact@v4
         with:

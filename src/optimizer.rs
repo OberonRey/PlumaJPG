@@ -354,7 +354,7 @@ pub fn optimize_bytes(
         // When recompressing barely helps (or hurts), a lossless repack of the original may
         // be as small while keeping every pixel. Only worth the work in that range.
         let repacked = if final_bytes.len() as f64 >= original_size as f64 * LOSSLESS_TRY_RATIO {
-            lossless_repack(raw)
+            lossless_repack(raw, options.progressive)
         } else {
             None
         };
@@ -397,12 +397,31 @@ pub fn optimize_bytes(
 /// Lossy results above this fraction of the original also try a lossless repack.
 const LOSSLESS_TRY_RATIO: f64 = 0.85;
 
-/// Rewrites a baseline JPEG's entropy-coded data with optimal Huffman tables. The DCT
-/// coefficients and every other segment are untouched, and the result is verified
-/// (coefficients compared, then both files decoded by an independent decoder) before it is
-/// used. Returns `None` when the file isn't supported (e.g. progressive), nothing is gained
-/// or verification fails.
-fn lossless_repack(raw: &[u8]) -> Option<Vec<u8>> {
+/// The smallest lossless rewrite of a JPEG: the same DCT coefficients and segments with
+/// better entropy coding. Two candidates: `tzim` (baseline inputs, optimal Huffman tables,
+/// verified by comparing coefficients and decoding both files) and mozjpeg's coefficient
+/// transcode (any input, including progressive; progressive output with optimized scans
+/// when `progressive` is on). The mozjpeg result is used only if an independent decoder
+/// gives exactly the same pixels as the original. `None` when nothing is gained.
+fn lossless_repack(raw: &[u8], progressive: bool) -> Option<Vec<u8>> {
+    let tzim = tzim_repack(raw);
+    let transcoded = crate::lossless::transcode(raw, progressive)
+        .filter(|t| t.len() < tzim.as_ref().map_or(raw.len(), Vec::len))
+        .filter(|t| same_pixels(raw, t));
+    let best = transcoded.or(tzim)?;
+    (best.len() < raw.len()).then_some(best)
+}
+
+/// True when both JPEGs decode to identical pixels (checked with `zune-jpeg`, not libjpeg).
+fn same_pixels(a: &[u8], b: &[u8]) -> bool {
+    let decode = |bytes: &[u8]| image::load_from_memory_with_format(bytes, ImageFormat::Jpeg).ok();
+    match (decode(a), decode(b)) {
+        (Some(a), Some(b)) => a.color() == b.color() && a.as_bytes() == b.as_bytes(),
+        _ => false,
+    }
+}
+
+fn tzim_repack(raw: &[u8]) -> Option<Vec<u8>> {
     use tzim::formats::{Allow, Cand, Options, jpeg};
 
     let options = Options {
@@ -811,6 +830,19 @@ fn is_full_frame_eval(width: usize, height: usize) -> bool {
 /// evaluated on a 6x4 grid (4x6 for portraits) of 512x512 tiles spread evenly over the whole
 /// frame, aligned to the 16 px JPEG MCU grid so each tile encodes with the same block layout
 /// as the full image.
+/// Pixels the quality search evaluates for an image of this size (the sum of its tiles).
+/// Each one keeps a precomputed SSIMULACRA2 reference of ~48 bytes per pixel while the
+/// search runs, which is most of a small photo's memory use.
+pub fn evaluation_pixels(width: usize, height: usize) -> u64 {
+    if width < 8 || height < 8 {
+        return 0;
+    }
+    select_eval_regions(width, height)
+        .iter()
+        .map(|&(_, _, w, h)| (w * h) as u64)
+        .sum()
+}
+
 fn select_eval_regions(width: usize, height: usize) -> Vec<(usize, usize, usize, usize)> {
     const ALIGN: usize = 16;
 

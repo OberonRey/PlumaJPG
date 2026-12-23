@@ -14,6 +14,8 @@ use image::{ImageFormat, RgbImage};
 
 use super::Palette;
 use crate::batch::format_bytes;
+use crate::i18n::tr;
+use crate::trf;
 use crate::metadata::{JpegMetadata, apply_orientation};
 
 /// Long side of the textures used for the fitted view.
@@ -53,7 +55,7 @@ impl CompareView {
         let name = input
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("foto")
+            .unwrap_or(tr("foto", "photo"))
             .to_string();
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
@@ -76,6 +78,11 @@ impl CompareView {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn center(&self) -> Vec2 {
+        self.center
+    }
+
     /// Draws the comparison screen. Returns true when the user wants to go back.
     pub(super) fn show(&mut self, ui: &mut egui::Ui, p: Palette) -> bool {
         self.poll();
@@ -83,7 +90,7 @@ impl CompareView {
 
         ui.horizontal(|ui| {
             if ui
-                .add_sized([90.0, 30.0], egui::Button::new("← Volver"))
+                .add_sized([90.0, 30.0], egui::Button::new(tr("Volver", "Back")))
                 .clicked()
             {
                 close = true;
@@ -104,8 +111,9 @@ impl CompareView {
                     0.0
                 };
                 ui.label(
-                    RichText::new(format!(
-                        "{} → {} ({pct:.0} % menos)",
+                    RichText::new(trf!(
+                        "De {} a {} ({pct:.0} % menos)",
+                        "From {} to {} ({pct:.0}% smaller)",
                         format_bytes(self.before_size),
                         format_bytes(self.after_size)
                     ))
@@ -118,13 +126,13 @@ impl CompareView {
 
         ui.horizontal(|ui| {
             if ui
-                .selectable_label(!self.real_size, "Ajustar a la ventana")
+                .selectable_label(!self.real_size, tr("Ajustar a la ventana", "Fit to window"))
                 .clicked()
             {
                 self.real_size = false;
             }
             if ui
-                .selectable_label(self.real_size, "Tamaño real (100 %)")
+                .selectable_label(self.real_size, tr("Tamaño real (100 %)", "Real size (100%)"))
                 .clicked()
                 && let Some(img) = &self.images
             {
@@ -134,9 +142,15 @@ impl CompareView {
                 self.real_size = true;
             }
             let hint = if self.real_size {
-                "Arrastra la foto para moverte. Las dos se mueven juntas."
+                tr(
+                    "Arrastra la foto para moverte. Las dos se mueven juntas.",
+                    "Drag the photo to move around. Both move together.",
+                )
             } else {
-                "Haz clic en una zona para verla a tamaño real."
+                tr(
+                    "Haz clic en una zona para verla a tamaño real.",
+                    "Click an area to see it at real size.",
+                )
             };
             ui.label(RichText::new(hint).size(12.0).color(p.text_muted));
         });
@@ -144,7 +158,10 @@ impl CompareView {
 
         if let Some(err) = &self.error {
             ui.label(
-                RichText::new(format!("No se pudo abrir la foto: {err}"))
+                RichText::new(trf!(
+                    "No se pudo abrir la foto: {err}",
+                    "Couldn’t open the photo: {err}"
+                ))
                     .color(p.error),
             );
             return close;
@@ -152,7 +169,7 @@ impl CompareView {
         if self.images.is_none() {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new());
-                ui.label(RichText::new("Cargando las dos versiones…").color(p.text_muted));
+                ui.label(RichText::new(tr("Cargando las dos versiones…", "Loading both versions…")).color(p.text_muted));
             });
             return close;
         }
@@ -173,14 +190,20 @@ impl CompareView {
         ];
         ui.allocate_rect(area, Sense::hover());
 
-        let titles = ["Antes (original)", "Después (PlumaJPG)"];
+        let titles = [
+            tr("Antes (original)", "Before (original)"),
+            tr("Después (PlumaJPG)", "After (PlumaJPG)"),
+        ];
         for (pane, title) in panes.iter().zip(titles) {
-            ui.painter().text(
+            // A real label (not painted text) so screen readers and the UI tests see it.
+            let title_rect = Rect::from_min_size(
                 Pos2::new(pane.left(), area.top()),
-                egui::Align2::LEFT_TOP,
-                title,
-                egui::FontId::proportional(13.0),
-                p.text_primary,
+                Vec2::new(pane.width(), label_h),
+            );
+            ui.put(
+                title_rect,
+                egui::Label::new(RichText::new(title).size(13.0).color(p.text_primary))
+                    .selectable(false),
             );
             ui.painter()
                 .rect_filled(*pane, CornerRadius::same(8), p.card);

@@ -1,7 +1,7 @@
 # PlumaJPG — Respaldo Técnico y Estado del Proyecto
 
 > **Última actualización verificada:** 2026-12-11
-> **Versión:** `0.6.0` (Rust `edition = "2024"`)
+> **Versión:** `0.7.0` (Rust `edition = "2024"`)
 
 Este documento resume la arquitectura, funcionalidades, decisiones técnicas y estado actual de **PlumaJPG** para facilitar la continuidad del desarrollo.
 
@@ -24,7 +24,9 @@ En lugar de comprimir todas las imágenes con una calidad fija, busca para cada 
 | `img-parts` | `0.4` | Lectura y re-inyección de segmentos `EXIF`, `ICC` y `XMP` |
 | `mozjpeg-rs` | `0.9` | Compresor principal: algoritmos de mozjpeg (trellis, *deringing*) en Rust puro |
 | `jpeg-encoder` | `0.7` (`simd`) | Compresor "Rápido" (`--fast`) |
-| `tzim` | `1` (`jpeg-v1`) | Reempaquetado sin pérdida de JPEG (tablas Huffman óptimas, verificado) |
+| `tzim` | `1` (`jpeg-v1`) | Reempaquetado sin pérdida de JPEG baseline (tablas Huffman óptimas, verificado) |
+| `mozjpeg-sys` | `2.2` (sin SIMD, con `unwinding`) | Transcodificación sin pérdida de cualquier JPEG, también progresivo (`src/lossless.rs`) |
+| `egui_kittest` | `0.38` (solo tests) | Pruebas de la ventana con clics simulados |
 | `rayon` | `1.12` | Paralelismo dentro de cada foto (recortes, búsquedas de croma) |
 | `rfd` | `0.18` | Diálogos nativos para seleccionar archivos y carpetas |
 | `ssimulacra2` | `0.5` | Métrica perceptual SSIMULACRA2 sobre RGB lineal |
@@ -49,6 +51,7 @@ En lugar de comprimir todas las imágenes con una calidad fija, busca para cada 
 ├── build.rs             # Ícono y datos de versión del .exe
 ├── assets/              # icon.ico (exe e instalador) e icon.png (ventana y macOS)
 ├── installer/plumajpg.iss  # Instalador Inno Setup (por usuario, sin administrador)
+├── packaging/linux/     # plumajpg.desktop y package.sh (.tar.gz, .deb y AppImage)
 ├── scripts/third_party_licenses.py  # Genera THIRD_PARTY_LICENSES.txt para cada plataforma
 ├── docs/FIRMA_SIGNPATH.md  # Pasos para activar la firma gratuita de SignPath
 ├── README.md
@@ -65,7 +68,10 @@ En lugar de comprimir todas las imágenes con una calidad fija, busca para cada 
     ├── batch.rs        # Descubrimiento, planificación de nombres y lotes
     ├── cli.rs          # Parser clap y reporte por consola
     ├── gui.rs          # Interfaz gráfica egui/eframe con drag & drop
-    └── gui/compare.rs  # Vista para comparar antes y después
+    ├── gui/compare.rs  # Vista para comparar antes y después
+    ├── gui/ui_tests.rs # Pruebas de la ventana con clics simulados (egui_kittest)
+    ├── i18n.rs         # Español / inglés (tr, trf!) según el idioma del sistema
+    └── lossless.rs     # Transcodificación sin pérdida con mozjpeg (como jpegtran)
 ```
 
 ### `src/main.rs` y `src/lib.rs`
@@ -85,7 +91,7 @@ En lugar de comprimir todas las imágenes con una calidad fija, busca para cada 
 - **Búsqueda en dos etapas**: primero una búsqueda completa con 6 de las 24 teselas, después las 24 confirman en una ventana de ±4 alrededor (y se amplía si la respuesta queda en el borde). `metric.rs` calcula una sola vez la parte de SSIMULACRA2 que depende de la tesela original (resultado idéntico al crate). Lote de 12 fotos de 61 MP: de 84 s a ~36 s, con resultados idénticos byte a byte.
 - **Codificación**: la evaluación usa la misma configuración que la pasada final (mismos píxeles); la pasada final agrega Huffman óptimo y modo progresivo (`ProgressiveBalanced` en mozjpeg).
 - **Entradas no JPEG**: el perfil ICC de PNG/WebP/TIFF se conserva; la transparencia se compone sobre fondo blanco.
-- **Sin pérdida (`lossless_repack`)**: si el resultado con pérdida pesa más del 85 % del original, intenta reempaquetar el JPEG original con `tzim` (mismos coeficientes, tablas Huffman óptimas, verificado con un segundo decodificador) y se queda con lo más chico. Solo aplica a JPEG baseline.
+- **Sin pérdida (`lossless_repack`)**: si el resultado con pérdida pesa más del 85 % del original, prueba dos reescrituras del JPEG original con los mismos coeficientes: `tzim` (solo baseline, tablas Huffman óptimas, verificado) y la transcodificación de mozjpeg (`src/lossless.rs`, también para JPEG progresivos; salida progresiva con escaneos optimizados, o baseline si se desactivó *Carga progresiva*). Copia todos los marcadores (EXIF, ICC, XMP, comentarios). La de mozjpeg solo se usa si `zune-jpeg` decodifica exactamente los mismos píxeles. Los errores de libjpeg se convierten en pánico y se atrapan, así un archivo dañado no cierra el programa. En 8 copias progresivas de calidad 45 (preset Máxima): la 0.6.0 dejaba 4 sin cambios y ahorraba 4,0 % en total; ahora 7 quedan 2,7–10,2 % más livianas con los mismos píxeles (confirmado también con PIL) y el total baja 5,1 %.
 - Si recomprimir no reduce y no hay versión sin pérdida, se conserva el original (`kept_original`).
 
 ### `src/metadata.rs`
@@ -98,7 +104,8 @@ En lugar de comprimir todas las imágenes con una calidad fija, busca para cada 
 - **Planificación (`prepare_jobs`)**: evita que dos entradas escriban el mismo archivo (`foto.jpg` y `foto.png` → `foto_opt.jpg` y `foto_opt-png.jpg`; en modo carpeta `foto.jpg` y `foto-2.jpg`), nunca pisa otro archivo en modo `Overwrite` y omite los resultados de ejecuciones anteriores.
 - **Modos de salida**: `Suffix` (por defecto `_opt`), `Directory`, `Overwrite`.
 - **Errores en palabras simples**: cada fallo empieza con una frase corta (la que muestra la tabla), sigue con qué hacer y termina con `(Detalle: …)` técnico. Distingue disco lleno, sin permiso, archivo en uso, carpeta desconectada, foto movida, archivo dañado, formato no compatible y foto demasiado grande. La ventana resume los fallos en una línea roja con el motivo más común; si la ventana no puede abrirse (controladores de video), se muestra un diálogo.
-- **Ejecución (`run_batch`)**: hilos de trabajo con un límite de memoria (60 % de la RAM libre, estimado por foto según sus dimensiones), cancelación y reporte en vivo por archivo.
+- **Ejecución (`run_batch`)**: hilos de trabajo con un límite de memoria (60 % de la RAM libre), cancelación y reporte en vivo por archivo.
+- **Estimación de memoria (`estimate_memory_cost`)**: 12 bytes por píxel de la foto + 52 bytes por píxel evaluado (las 24 teselas guardan su referencia SSIMULACRA2 precalculada: ~300 MB fijos por foto, aunque sea chica) + 2 veces el archivo + 16 MB. Medido: captura de 2 MP 351–361 MB (estimado 357), foto de 55 MP 1006 MB (estimado 1039). Antes se estimaban ~30 MB para una captura de 2 MP y 12 a la vez llegaron a 4,1 GB; ahora el mismo lote usa 3,2 GB con 3,4 GB permitidos.
 - **Escritura atómica**: archivo temporal `.{nombre}.{pid}.plumatmp` y luego `rename`.
 - Estados por archivo: `Optimized`, `Lossless`, `KeptOriginal`, `Failed`.
 
@@ -107,6 +114,7 @@ En lugar de comprimir todas las imágenes con una calidad fija, busca para cada 
 - Códigos de salida: `0` éxito, `1` sin imágenes por optimizar, `2` si hubo errores.
 
 ### `src/gui.rs`
+- **Idioma** (`src/i18n.rs`): español si el idioma de Windows (o `LANG` en Mac/Linux) es español, inglés en otro caso; se puede fijar en *Más opciones → Idioma* y se recuerda. También se traducen los mensajes de error y los avisos de inicio. La línea de comandos sigue en español.
 - Ventana `eframe`/`egui` (`1040×740`, mínimo `820×580`) con drag & drop. El tema (claro u oscuro) sigue al de Windows y se cambia con un botón pequeño.
 - Diseño simple para usuarios no técnicos (2026-12-13): zona para soltar fotos, una sola pregunta "¿Para qué son las fotos?" (*Guardar o imprimir* = Máxima, *Uso general* = Equilibrado, *Web y envío* = Web), una frase que dice dónde se guardan, un botón grande "Optimizar N fotos" y un resumen "Listo: ahorraste X (Y %)" con *Abrir carpeta*.
 - La búsqueda de imágenes y la preparación del lote corren fuera del hilo de la interfaz.
@@ -120,10 +128,13 @@ En lugar de comprimir todas las imágenes con una calidad fija, busca para cada 
 
 ## 4. Estado verificado
 
-- **Tests (`cargo test --release`)**: 23 pasando, 0 fallos (2026-12-19).
+- **Tests (`cargo test --release`)**: 32 pasando, 0 fallos, en la versión normal y en la compatible (2026-12-23).
   - `batch`: mensajes de error claros (disco lleno, permisos, archivo dañado, foto movida), rutas de salida, colisiones y resultados previos, `Overwrite` seguro, modo carpeta, límite de memoria, `run_batch` completo.
   - `metadata`: orientación EXIF little/big endian.
   - `gui`: ajustes guardados y restaurados (sin recordar "Reemplazar", tema del sistema por defecto, líneas rotas ignoradas).
+  - `gui::ui_tests` (clics simulados con `egui_kittest`, en la posición real de cada botón): abrir y cerrar *Más opciones*; las tres tarjetas de uso responden a clics en su texto; *Cambiar* y las opciones de destino; *Reemplazar* pide confirmación y *Cancelar* no inicia; optimizar una foto, abrir la comparación con clic en su nombre, cambiar a tamaño real, arrastrar y volver; interfaz en inglés y cambio de idioma. Encontraron dos errores: el clic sobre el nombre de la foto no abría la comparación (el texto se quedaba con el clic) y la flecha "→" no existe en la fuente incluida.
+  - `lossless`: JPEG progresivo más liviano con los mismos píxeles y el EXIF intacto; archivos dañados sin cerrar el programa.
+  - `i18n`: textos y formatos en el idioma elegido.
   - `optimizer`: compresión, original conservado + sin pérdida, ambos compresores, redimensionado, recortes alineados, croma Auto, tabla de croma reforzada, transparencia, perfil ICC de PNG.
 - **Binario**: `target\release\plumajpg.exe` (~9,3 MB).
 - **Rendimiento** (Ryzen 5 3600, 12 fotos de 61 MP): ~38–40 s el lote completo con mozjpeg y 24 teselas (~7,9 s una sola foto); 417,7 MB → 76,3 MB con calidad real media 75,4 y peor zona 69,2.
@@ -134,6 +145,5 @@ En lugar de comprimir todas las imágenes con una calidad fija, busca para cada 
 
 - Probar en un Mac y en Linux las versiones que compila GitHub Actions (no se han ejecutado).
 - Activar la firma de SignPath cuando aprueben el proyecto (`docs/FIRMA_SIGNPATH.md`).
-- El pico de memoria real de una foto de 61 MP es ~1 GB, más que la estimación del límite de memoria (~770 MB).
 - Detección de memoria libre en macOS (hoy asume 4 GiB).
-- Reempaquetado sin pérdida para JPEG progresivos (hoy solo baseline).
+- Probar los paquetes `.deb` y AppImage en un Linux real (GitHub Actions los instala y ejecuta `--version`).
